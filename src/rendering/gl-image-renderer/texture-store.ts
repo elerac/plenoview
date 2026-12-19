@@ -85,6 +85,9 @@ export function ensureLayerChannelsResident(
   recognitionRulesByLayer.set(layer, channelRecognitionNameRules);
   const layerTextures = getOrCreateLayerSourceTextures(state, sessionId, layerIndex, width, height, layer);
   const uploads: ResidentChannelUpload[] = [];
+  // Decoded channels remain available to the viewer. Share a separate mip
+  // buffer for this batch only, since each source channel has the same size.
+  let channelMipScratch: Float32Array | undefined;
 
   try {
     for (const channelName of channelNames) {
@@ -156,13 +159,14 @@ export function ensureLayerChannelsResident(
 
         state.gl.bindTexture(state.gl.TEXTURE_2D, texture);
         configureSourceTexture(state.gl, state.smoothFloatMinification);
-        uploadFloatTextureLevels(state.gl, {
+        channelMipScratch = uploadFloatTextureLevels(state.gl, {
           internalFormat: state.gl.R32F,
           format: state.gl.RED,
           width,
           height,
           components: 1,
           pixels: denseChannel,
+          mipScratch: channelMipScratch,
           includeMipmaps: state.smoothFloatMinification
         });
         layerTextures.textureByChannel.set(channelName, texture);
@@ -221,6 +225,7 @@ function uploadMuellerMatrixSourceTexture(
       height: displaySize.height,
       components: 4,
       pixels,
+      mipScratch: pixels,
       includeMipmaps: state.smoothFloatMinification
     });
     layerTextures.textureByChannel.set(sourceName, texture);
@@ -333,6 +338,7 @@ function uploadSpectralStokesRgbSourceTexture(
       height,
       components: 4,
       pixels,
+      mipScratch: pixels,
       includeMipmaps: state.smoothFloatMinification
     });
     layerTextures.textureByChannel.set(sourceName, texture);
@@ -409,6 +415,7 @@ function uploadSpectralRgbSourceTexture(
       height,
       components: 4,
       pixels,
+      mipScratch: pixels,
       includeMipmaps: state.smoothFloatMinification
     });
     layerTextures.textureByChannel.set(sourceName, texture);
@@ -627,18 +634,21 @@ interface FloatTextureUpload {
   height: number;
   components: number;
   pixels: Float32Array;
+  // Only temporary derived textures may reuse the base pixels as scratch.
+  mipScratch?: Float32Array;
   includeMipmaps: boolean;
 }
 
 function uploadFloatTextureLevels(
   gl: WebGL2RenderingContext,
   upload: FloatTextureUpload
-): void {
+): Float32Array | undefined {
   validateFloatTextureUpload(gl, upload);
   let level = 0;
   let levelWidth = upload.width;
   let levelHeight = upload.height;
   let levelPixels = upload.pixels;
+  let mipScratch = upload.mipScratch;
 
   while (true) {
     gl.texImage2D(
@@ -661,17 +671,21 @@ function uploadFloatTextureLevels(
     }
 
     if (!upload.includeMipmaps) {
-      return;
+      return mipScratch;
     }
+    // texImage2D has consumed the client pixels. Each smaller level can
+    // overwrite the previous one, including across successive channels.
     const nextLevel = buildNextFloatMipLevel(
       levelPixels,
       levelWidth,
       levelHeight,
-      upload.components
+      upload.components,
+      mipScratch
     );
     if (!nextLevel) {
-      return;
+      return mipScratch;
     }
+    mipScratch ??= nextLevel.pixels;
     level += 1;
     levelWidth = nextLevel.width;
     levelHeight = nextLevel.height;

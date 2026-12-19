@@ -4,11 +4,17 @@ export interface FloatMipLevel {
   pixels: Float32Array;
 }
 
+/**
+ * By default, the returned pixels own their storage. With scratch supplied,
+ * the result is a view into that buffer. It can start at the source's first
+ * element because row-major downsampling writes behind the unread texels.
+ */
 export function buildNextFloatMipLevel(
   source: Float32Array,
   width: number,
   height: number,
-  components: number
+  components: number,
+  scratch?: Float32Array
 ): FloatMipLevel | null {
   validateFloatMipInput(source, width, height, components);
   if (width === 1 && height === 1) {
@@ -17,20 +23,53 @@ export function buildNextFloatMipLevel(
 
   const nextWidth = Math.max(1, Math.floor(width / 2));
   const nextHeight = Math.max(1, Math.floor(height / 2));
-  if ((width === 1 || width % 2 === 0) && (height === 1 || height % 2 === 0)) {
-    return buildUniformFloatMipLevel(
-      source,
-      width,
-      height,
-      nextWidth,
-      nextHeight,
-      components
-    );
+  const length = nextWidth * nextHeight * components;
+  if (scratch && (
+    scratch.length < length ||
+    (scratch.buffer === source.buffer && scratch.byteOffset !== source.byteOffset)
+  )) {
+    throw new RangeError('Float mip scratch must fit the next level and start at the source offset if shared.');
+  }
+  const pixels = scratch ? scratch.subarray(0, length) : new Float32Array(length);
+
+  if (width % 2 === 0 && height % 2 === 0) {
+    const rowStride = width * components;
+    let output = 0;
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x += 2) {
+        const topLeft = y * rowStride + x * components;
+        for (let component = 0; component < components; component += 1) {
+          const top = topLeft + component;
+          const bottom = top + rowStride;
+          // Start at +0 so even an all-negative-zero block averages to +0.
+          const sum = 0 + source[top] + source[top + components] + source[bottom] + source[bottom + components];
+          pixels[output++] = sum / 4;
+        }
+      }
+    }
+  } else if ((width === 1 && height % 2 === 0) || (height === 1 && width % 2 === 0)) {
+    for (let i = 0, output = 0; i < source.length; i += 2 * components) {
+      for (let component = 0; component < components; component += 1) {
+        const index = i + component;
+        pixels[output++] = (0 + source[index] + source[index + components]) / 2;
+      }
+    }
+  } else {
+    downsampleAreaWeighted(source, width, height, components, pixels, nextWidth, nextHeight);
   }
 
-  const pixels = new Float32Array(nextWidth * nextHeight * components);
-  const componentSums = new Float64Array(components);
+  return { width: nextWidth, height: nextHeight, pixels };
+}
 
+function downsampleAreaWeighted(
+  source: Float32Array,
+  width: number,
+  height: number,
+  components: number,
+  pixels: Float32Array,
+  nextWidth: number,
+  nextHeight: number
+): void {
   for (let targetY = 0; targetY < nextHeight; targetY += 1) {
     const sourceYStart = targetY * height / nextHeight;
     const sourceYEnd = (targetY + 1) * height / nextHeight;
@@ -40,65 +79,32 @@ export function buildNextFloatMipLevel(
     for (let targetX = 0; targetX < nextWidth; targetX += 1) {
       const sourceXStart = targetX * width / nextWidth;
       const sourceXEnd = (targetX + 1) * width / nextWidth;
-      const firstSourceX = Math.floor(sourceXStart);
-      const lastSourceX = Math.min(width - 1, Math.ceil(sourceXEnd) - 1);
+      // Reducing 2n + 1 columns to n spans three columns starting at 2x.
+      // The middle column always has full weight. For 2n columns the
+      // third has zero weight, so skip it entirely to avoid reading NaNs.
+      const firstSourceX = 2 * targetX;
+      const leftWeight = firstSourceX + 1 - sourceXStart;
+      const rightWeight = sourceXEnd - (firstSourceX + 2);
       const targetIndex = (targetY * nextWidth + targetX) * components;
       const sourceArea = (sourceXEnd - sourceXStart) * (sourceYEnd - sourceYStart);
-      componentSums.fill(0);
 
-      for (let sourceY = firstSourceY; sourceY <= lastSourceY; sourceY += 1) {
-        const overlapY = Math.min(sourceY + 1, sourceYEnd) - Math.max(sourceY, sourceYStart);
-        for (let sourceX = firstSourceX; sourceX <= lastSourceX; sourceX += 1) {
-          const overlapX = Math.min(sourceX + 1, sourceXEnd) - Math.max(sourceX, sourceXStart);
-          const weight = overlapX * overlapY;
-          const sourceIndex = (sourceY * width + sourceX) * components;
-          for (let component = 0; component < components; component += 1) {
-            componentSums[component] += source[sourceIndex + component] * weight;
-          }
-        }
-      }
-
-      for (let component = 0; component < components; component += 1) {
-        pixels[targetIndex + component] = componentSums[component] / sourceArea;
-      }
-    }
-  }
-
-  return { width: nextWidth, height: nextHeight, pixels };
-}
-
-function buildUniformFloatMipLevel(
-  source: Float32Array,
-  sourceWidth: number,
-  sourceHeight: number,
-  width: number,
-  height: number,
-  components: number
-): FloatMipLevel {
-  const scaleX = sourceWidth === 1 ? 1 : 2;
-  const scaleY = sourceHeight === 1 ? 1 : 2;
-  const sampleCount = scaleX * scaleY;
-  const pixels = new Float32Array(width * height * components);
-
-  for (let targetY = 0; targetY < height; targetY += 1) {
-    for (let targetX = 0; targetX < width; targetX += 1) {
-      const targetIndex = (targetY * width + targetX) * components;
       for (let component = 0; component < components; component += 1) {
         let sum = 0;
-        for (let offsetY = 0; offsetY < scaleY; offsetY += 1) {
-          const sourceY = targetY * scaleY + offsetY;
-          for (let offsetX = 0; offsetX < scaleX; offsetX += 1) {
-            const sourceX = targetX * scaleX + offsetX;
-            const sourceIndex = (sourceY * sourceWidth + sourceX) * components + component;
-            sum += source[sourceIndex];
+        for (let sourceY = firstSourceY; sourceY <= lastSourceY; sourceY += 1) {
+          const overlapY = Math.min(sourceY + 1, sourceYEnd) - Math.max(sourceY, sourceYStart);
+          const index = (sourceY * width + firstSourceX) * components + component;
+          sum += source[index] * (leftWeight * overlapY);
+          if (width > 1) {
+            sum += source[index + components] * overlapY;
+          }
+          if (rightWeight > 0) {
+            sum += source[index + 2 * components] * (rightWeight * overlapY);
           }
         }
-        pixels[targetIndex + component] = sum / sampleCount;
+        pixels[targetIndex + component] = sum / sourceArea;
       }
     }
   }
-
-  return { width, height, pixels };
 }
 
 function validateFloatMipInput(

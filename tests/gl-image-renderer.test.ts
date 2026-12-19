@@ -519,6 +519,53 @@ describe('gl image renderer', () => {
     ]);
   });
 
+  it('reuses one mip buffer across source channels without overwriting their base data', () => {
+    const { renderer, gl } = createHarness({ floatLinearSupported: true });
+    const red = [0, 2, 4, 6, 8, 10, 12, 14];
+    const green = red.map(value => value + 10);
+    const layer = createInterleavedLayerFromChannels({ R: red, G: green });
+    const levels: number[][] = [];
+    const mipBuffers = new Set<ArrayBufferLike>();
+    // Capture the data when texImage2D consumes it, before reusing the buffer.
+    gl.texImage2D.mockImplementation((...args) => {
+      const pixels = args[8] as Float32Array;
+      levels.push(Array.from(pixels));
+      if (args[1] !== 0) {
+        mipBuffers.add(pixels.buffer);
+      }
+    });
+
+    renderer.ensureLayerChannelsResident('session-1', 0, 4, 2, layer, ['R', 'G']);
+
+    expect(levels).toEqual([red, [5, 9], [7], green, [15, 19], [17]]);
+    expect(mipBuffers.size).toBe(1);
+    expect(getChannelDenseArray(layer, 'R')).toEqual(new Float32Array(red));
+    expect(getChannelDenseArray(layer, 'G')).toEqual(new Float32Array(green));
+    renderer.dispose();
+  });
+
+  it('uses the temporary spectral texture itself for mip storage', () => {
+    const { renderer, gl } = createHarness({ floatLinearSupported: true });
+    const layer = createLayerFromChannels({
+      '410nm': [0.2, 0.3],
+      '500nm': [0.8, 0.4],
+      '650nm': [0.3, 0.6]
+    });
+    const selection = createSpectralRgbSelection();
+    const source = buildSelectedDisplayTexture(layer, 2, 1, selection);
+    const channels = getDisplaySourceBindingChannelNames(buildDisplaySourceBinding(layer, selection));
+    gl.texImage2D.mockClear();
+
+    renderer.ensureLayerChannelsResident('session-1', 0, 2, 1, layer, channels);
+
+    const base = gl.texImage2D.mock.calls[0][8] as Float32Array;
+    const mip = gl.texImage2D.mock.calls[1][8] as Float32Array;
+    expect(mip.buffer).toBe(base.buffer);
+    expect(mip).toEqual(source.slice(0, 4).map((value, i) => (value + source[4 + i]) / 2));
+    expect(buildSelectedDisplayTexture(layer, 2, 1, selection)).toEqual(source);
+    renderer.dispose();
+  });
+
   it('falls back to nearest minification without mipmaps when float-linear filtering is unsupported', () => {
     const { renderer, gl } = createHarness({ floatLinearSupported: false });
     const layer = createLayerFromChannels({

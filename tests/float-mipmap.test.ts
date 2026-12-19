@@ -63,6 +63,58 @@ describe('float mipmap generation', () => {
     });
   });
 
+  it('keeps row-major rounding, signed zero and non-finite values when averaging in place', () => {
+    const source = new Float32Array([
+      -0, 3e38, Infinity, NaN,
+      -0, 1, -Infinity, 1,
+      -0, -3e38, 0, 2,
+      -0, 4, 0, 3
+    ]);
+    const next = buildNextFloatMipLevel(source, 2, 2, 4, source)!;
+    expect(next.pixels.buffer).toBe(source.buffer);
+    expect(Array.from(next.pixels)).toEqual([0, 1, NaN, NaN]);
+  });
+
+  it('weights both odd axes and leaves the source intact with separate scratch', () => {
+    const source = new Float32Array(25);
+    // Each 2.5×2.5 footprint gets a quarter of the center texel.
+    source[12] = 25;
+    source[0] = 12.5;
+    const scratch = new Float32Array(4);
+    const next = buildNextFloatMipLevel(source, 5, 5, 1, scratch)!;
+    expect(next.pixels.buffer).toBe(scratch.buffer);
+    expect(Array.from(next.pixels)).toEqual([3, 1, 1, 1]);
+    expect(source[0]).toBe(12.5);
+    expect(source[12]).toBe(25);
+  });
+
+  it('does not sample invalid neighbors outside the footprint on even axes', () => {
+    const source = new Float32Array([
+      1, 1, NaN, 1,
+      2, 2, 2, 2,
+      3, 3, 3, 3
+    ]);
+    const next = buildNextFloatMipLevel(source, 4, 3, 1, source)!;
+    expect(Array.from(next.pixels)).toEqual([2, NaN]);
+  });
+
+  it.each([
+    { width: 1, height: 5 },
+    { width: 5, height: 1 }
+  ])('reduces a $width x $height strip with interleaved components in place', ({ width, height }) => {
+    const source = new Float32Array([1, 2, 1, 2, 6, 7, 6, 7, 6, 7]);
+    const next = buildNextFloatMipLevel(source, width, height, 2, source)!;
+    expect(Array.from(next.pixels)).toEqual([2, 3, 6, 7]);
+    const last = buildNextFloatMipLevel(next.pixels, next.width, next.height, 2, source)!;
+    expect(Array.from(last.pixels)).toEqual([4, 5]);
+  });
+
+  it('rejects undersized or misaligned scratch storage', () => {
+    const source = new Float32Array(16);
+    expect(() => buildNextFloatMipLevel(source, 4, 4, 1, new Float32Array(3))).toThrow(RangeError);
+    expect(() => buildNextFloatMipLevel(source, 4, 4, 1, source.subarray(2))).toThrow(RangeError);
+  });
+
   it('keeps power-of-two horizontal-cross cubemap faces isolated down to one texel per face', () => {
     const faceSize = 4;
     const width = faceSize * 4;
