@@ -8689,7 +8689,7 @@ describe('drag and drop', () => {
     ]);
   });
 
-  it('confirms over-limit recursive folder drops before re-reading and forwarding them', async () => {
+  it('confirms over-limit recursive folder drops before forwarding them', async () => {
     installUiFixture();
 
     const onFolderSelected = vi.fn();

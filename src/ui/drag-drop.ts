@@ -1,24 +1,22 @@
 import { DisposableBag, type Disposable } from '../lifecycle';
 import {
-  DEFAULT_FOLDER_LOAD_LIMITS,
   createFolderLoadAdmission,
-  getFolderLoadStats,
+  isExrFilename,
   type FolderLoadAdmission
 } from '../folder-load-limits';
 import type { DragDropElements } from './elements';
 
-interface FileSystemHandleLike {
-  kind: 'file' | 'directory';
-  name: string;
-}
+type FileSystemHandleLike = FileSystemFileHandleLike | FileSystemDirectoryHandleLike;
 
-interface FileSystemFileHandleLike extends FileSystemHandleLike {
+interface FileSystemFileHandleLike {
   kind: 'file';
+  name: string;
   getFile: () => Promise<File>;
 }
 
-interface FileSystemDirectoryHandleLike extends FileSystemHandleLike {
+interface FileSystemDirectoryHandleLike {
   kind: 'directory';
+  name: string;
   values: () => AsyncIterable<FileSystemHandleLike>;
 }
 
@@ -56,25 +54,12 @@ interface ResolvedDroppedFiles {
   overrideLimits?: boolean;
 }
 
-interface CapturedDroppedFileSystemHandle {
-  handles: Promise<FileSystemHandleLike | null>[];
-}
-
-interface CapturedDroppedEntries {
-  entries: Array<LegacyFileSystemEntryLike | null>;
-}
+type DroppedEntry = FileSystemHandleLike | LegacyFileSystemEntryLike;
 
 interface DragDropControllerCallbacks {
   onFolderSelected: (files: File[], options?: { overrideLimits?: boolean }) => void;
   onFilesDropped: (files: File[]) => void;
   confirmLargeFolderLoad?: (admission: FolderLoadAdmission) => Promise<boolean>;
-}
-
-class FolderDropLimitExceeded extends Error {
-  constructor(readonly admission: FolderLoadAdmission) {
-    super('Dropped folder exceeds load limits.');
-    this.name = 'FolderDropLimitExceeded';
-  }
 }
 
 export class DragDropController implements Disposable {
@@ -153,7 +138,7 @@ export class DragDropController implements Disposable {
       event.dataTransfer,
       this.callbacks.confirmLargeFolderLoad
     );
-    if (files.length === 0) {
+    if (this.disposed || files.length === 0) {
       return;
     }
 
@@ -178,315 +163,120 @@ function hasDroppedFiles(event: DragEvent): boolean {
   return Array.from(types).includes('Files');
 }
 
-function toFiles(files: FileList | null | undefined): File[] {
-  if (!files) {
-    return [];
-  }
-  return Array.from(files);
-}
-
 async function resolveDroppedFiles(
   dataTransfer: DataTransfer | null | undefined,
   confirmLargeFolderLoad?: (admission: FolderLoadAdmission) => Promise<boolean>
 ): Promise<ResolvedDroppedFiles> {
-  if (!dataTransfer) {
-    return {
-      files: [],
-      containsDirectory: false
-    };
-  }
+  // The browser only exposes drop data for the duration of this event turn.
+  const fallbackFiles = Array.from(dataTransfer?.files ?? []);
+  const items: DirectoryAwareDataTransferItem[] = Array.from(dataTransfer?.items ?? [])
+    .filter(item => item.kind === 'file');
+  const handles = items.length > 0 && items.every(item => typeof item.getAsFileSystemHandle === 'function')
+    ? Promise.all(items.map(async item => item.getAsFileSystemHandle!()))
+    : null;
+  const entries = items.map(getDroppedEntry);
 
-  const fallbackFiles = toFiles(dataTransfer.files);
-  const items = Array.from(dataTransfer.items ?? []) as DirectoryAwareDataTransferItem[];
-  if (items.length > 0) {
-    const capturedHandles = captureDroppedHandlePromises(items);
-    const capturedEntries = captureDroppedEntries(items);
-
-    if (capturedHandles) {
-      try {
-        const handleResolved = await resolveDroppedFilesFromCapturedHandles(capturedHandles, confirmLargeFolderLoad);
-        if (handleResolved) {
-          return handleResolved;
-        }
-      } catch {
-        // Fall through to entry/plain-file resolution.
-      }
-    }
-
-    if (capturedEntries) {
-      try {
-        const entryResolved = await resolveDroppedFilesFromCapturedEntries(capturedEntries, confirmLargeFolderLoad);
-        if (entryResolved) {
-          return entryResolved;
-        }
-      } catch {
-        // Fall through to plain-file resolution.
-      }
-    }
-  }
-
-  return {
-    files: fallbackFiles,
-    containsDirectory: false
-  };
-}
-
-function captureDroppedHandlePromises(
-  items: DirectoryAwareDataTransferItem[]
-): CapturedDroppedFileSystemHandle | null {
-  const fileItems = items.filter((item) => item.kind === 'file');
-  if (fileItems.length === 0 || !fileItems.every((item) => typeof item.getAsFileSystemHandle === 'function')) {
-    return null;
-  }
-
-  // getAsFileSystemHandle() must be called synchronously during the drop event turn.
-  return {
-    handles: fileItems.map((item) => item.getAsFileSystemHandle!())
-  };
-}
-
-async function resolveDroppedFilesFromCapturedHandles(
-  captured: CapturedDroppedFileSystemHandle,
-  confirmLargeFolderLoad?: (admission: FolderLoadAdmission) => Promise<boolean>
-): Promise<ResolvedDroppedFiles | null> {
-  const handles = await Promise.all(captured.handles);
-  const containsDirectory = handles.some((handle) => handle?.kind === 'directory');
-  const collect = async (enforceLimits: boolean): Promise<File[]> => {
+  // Keep the decision across a fallback if a subsequent handle read fails.
+  let overrideLimits = false;
+  const collect = async (roots: DroppedEntry[]): Promise<ResolvedDroppedFiles> => {
+    const containsDirectory = roots.some(isDirectory);
     const files: File[] = [];
+    const stats = { exrFileCount: 0, totalBytes: 0, partial: true };
+    for (const root of roots) {
+      for await (const file of walkDroppedFiles(root)) {
+        files.push(file);
+        if (!containsDirectory || !confirmLargeFolderLoad || overrideLimits || !isExrFilename(file.name)) {
+          continue;
+        }
 
-    for (const handle of handles) {
-      if (!handle) {
-        continue;
+        stats.exrFileCount += 1;
+        stats.totalBytes += file.size;
+        const admission = createFolderLoadAdmission(stats);
+        if (admission.exceeded) {
+          try {
+            overrideLimits = await confirmLargeFolderLoad(admission);
+          } catch {
+            // A failed confirmation must not trigger another drop API or bypass limits.
+            return { files: [], containsDirectory };
+          }
+          if (!overrideLimits) {
+            return { files: [], containsDirectory };
+          }
+        }
       }
-
-      if (handle.kind === 'file') {
-        addCollectedFile(files, await (handle as FileSystemFileHandleLike).getFile(), enforceLimits && containsDirectory);
-        continue;
-      }
-
-      await collectFilesFromDirectoryHandle(
-        handle as FileSystemDirectoryHandleLike,
-        handle.name,
-        enforceLimits && containsDirectory,
-        files
-      );
     }
-
-    return files;
+    return { files, containsDirectory, overrideLimits };
   };
+
+  if (handles) {
+    try {
+      const roots = (await handles).filter(handle => handle !== null);
+      if (roots.length) {
+        return await collect(roots);
+      }
+    } catch {
+      // Fall through to entry/plain-file resolution.
+    }
+  }
 
   try {
-    return {
-      files: await collect(true),
-      containsDirectory
-    };
-  } catch (error) {
-    if (!(error instanceof FolderDropLimitExceeded)) {
-      throw error;
+    const roots = entries.filter(entry => entry !== null);
+    if (roots.length) {
+      return await collect(roots);
     }
-
-    if (!confirmLargeFolderLoad) {
-      return {
-        files: await collect(false),
-        containsDirectory
-      };
-    }
-
-    const confirmed = await confirmLargeFolderLoad(error.admission);
-    return {
-      files: confirmed ? await collect(false) : [],
-      containsDirectory,
-      overrideLimits: confirmed
-    };
-  }
-}
-
-async function collectFilesFromDirectoryHandle(
-  directory: FileSystemDirectoryHandleLike,
-  relativePrefix: string,
-  enforceLimits: boolean,
-  files: File[] = []
-): Promise<File[]> {
-  for await (const handle of directory.values()) {
-    if (handle.kind === 'file') {
-      const file = await (handle as FileSystemFileHandleLike).getFile();
-      addCollectedFile(files, withRelativePath(file, `${relativePrefix}/${file.name}`), enforceLimits);
-      continue;
-    }
-
-    await collectFilesFromDirectoryHandle(
-      handle as FileSystemDirectoryHandleLike,
-      `${relativePrefix}/${handle.name}`,
-      enforceLimits,
-      files
-    );
+  } catch {
+    // Fall through to the captured plain files.
   }
 
-  return files;
-}
-
-function captureDroppedEntries(items: DirectoryAwareDataTransferItem[]): CapturedDroppedEntries | null {
-  const fileItems = items.filter((item) => item.kind === 'file');
-  if (fileItems.length === 0) {
-    return null;
-  }
-
-  const entries = fileItems.map((item) => getDroppedEntry(item));
-  if (entries.every((entry) => entry === null)) {
-    return null;
-  }
-
-  return {
-    entries
-  };
-}
-
-async function resolveDroppedFilesFromCapturedEntries(
-  captured: CapturedDroppedEntries,
-  confirmLargeFolderLoad?: (admission: FolderLoadAdmission) => Promise<boolean>
-): Promise<ResolvedDroppedFiles | null> {
-  const containsDirectory = captured.entries.some((entry) => Boolean(entry?.isDirectory));
-  const collect = async (enforceLimits: boolean): Promise<File[]> => {
-    const files: File[] = [];
-
-    for (const entry of captured.entries) {
-      if (!entry) {
-        continue;
-      }
-
-      if (entry.isDirectory) {
-        await collectFilesFromLegacyEntry(
-          entry as LegacyFileSystemDirectoryEntryLike,
-          entry.name,
-          enforceLimits && containsDirectory,
-          files
-        );
-        continue;
-      }
-
-      await collectFilesFromLegacyEntry(
-        entry as LegacyFileSystemFileEntryLike,
-        null,
-        enforceLimits && containsDirectory,
-        files
-      );
-    }
-
-    return files;
-  };
-
-  try {
-    return {
-      files: await collect(true),
-      containsDirectory
-    };
-  } catch (error) {
-    if (!(error instanceof FolderDropLimitExceeded)) {
-      throw error;
-    }
-
-    if (!confirmLargeFolderLoad) {
-      return {
-        files: await collect(false),
-        containsDirectory
-      };
-    }
-
-    const confirmed = await confirmLargeFolderLoad(error.admission);
-    return {
-      files: confirmed ? await collect(false) : [],
-      containsDirectory,
-      overrideLimits: confirmed
-    };
-  }
+  return { files: fallbackFiles, containsDirectory: false };
 }
 
 function getDroppedEntry(item: DirectoryAwareDataTransferItem): LegacyFileSystemEntryLike | null {
-  if (typeof item.getAsEntry === 'function') {
-    return item.getAsEntry();
+  try {
+    return item.getAsEntry?.() ?? item.webkitGetAsEntry?.() ?? null;
+  } catch {
+    return null;
   }
-
-  if (typeof item.webkitGetAsEntry === 'function') {
-    return item.webkitGetAsEntry();
-  }
-
-  return null;
 }
 
-async function collectFilesFromLegacyEntry(
-  entry: LegacyFileSystemFileEntryLike | LegacyFileSystemDirectoryEntryLike,
-  relativePath: string | null,
-  enforceLimits: boolean,
-  files: File[] = []
-): Promise<File[]> {
-  if (isLegacyFileEntry(entry)) {
-    const file = await getFileFromLegacyEntry(entry);
-    addCollectedFile(files, relativePath ? withRelativePath(file, relativePath) : file, enforceLimits);
-    return files;
-  }
-
-  if (!isLegacyDirectoryEntry(entry)) {
-    return files;
-  }
-
-  const entries = await readAllLegacyDirectoryEntries(entry);
-  for (const child of entries) {
-    const childRelativePath = relativePath ? `${relativePath}/${child.name}` : child.name;
-    await collectFilesFromLegacyEntry(
-      child as LegacyFileSystemFileEntryLike | LegacyFileSystemDirectoryEntryLike,
-      childRelativePath,
-      enforceLimits,
-      files
-    );
-  }
-
-  return files;
+function isDirectory(
+  entry: DroppedEntry
+): entry is FileSystemDirectoryHandleLike | LegacyFileSystemDirectoryEntryLike {
+  return 'kind' in entry ? entry.kind === 'directory' : entry.isDirectory;
 }
 
-function isLegacyFileEntry(
-  entry: LegacyFileSystemEntryLike
-): entry is LegacyFileSystemFileEntryLike {
+async function* walkDroppedFiles(entry: DroppedEntry, prefix = ''): AsyncGenerator<File> {
+  if (isDirectory(entry)) {
+    const children = 'kind' in entry ? entry.values() : readLegacyDirectory(entry);
+    const childPrefix = `${prefix}${entry.name}/`;
+    for await (const child of children) {
+      yield* walkDroppedFiles(child, childPrefix);
+    }
+  } else if ('kind' in entry) {
+    const file = await entry.getFile();
+    yield prefix ? withRelativePath(file, prefix + file.name) : file;
+  } else if (isLegacyFileEntry(entry)) {
+    const file = await new Promise<File>((resolve, reject) => entry.file(resolve, reject));
+    yield prefix ? withRelativePath(file, prefix + entry.name) : file;
+  }
+}
+
+function isLegacyFileEntry(entry: LegacyFileSystemEntryLike): entry is LegacyFileSystemFileEntryLike {
   return entry.isFile;
 }
 
-function isLegacyDirectoryEntry(
-  entry: LegacyFileSystemEntryLike
-): entry is LegacyFileSystemDirectoryEntryLike {
-  return entry.isDirectory;
-}
-
-function getFileFromLegacyEntry(entry: LegacyFileSystemFileEntryLike): Promise<File> {
-  return new Promise<File>((resolve, reject) => {
-    entry.file(resolve, reject);
-  });
-}
-
-async function readAllLegacyDirectoryEntries(
+async function* readLegacyDirectory(
   directory: LegacyFileSystemDirectoryEntryLike
-): Promise<LegacyFileSystemEntryLike[]> {
+): AsyncGenerator<LegacyFileSystemEntryLike> {
   const reader = directory.createReader();
-  const entries: LegacyFileSystemEntryLike[] = [];
-
   while (true) {
     const batch = await new Promise<LegacyFileSystemEntryLike[]>((resolve, reject) => {
       reader.readEntries(resolve, reject);
     });
-    if (batch.length === 0) {
-      return entries;
+    if (!batch.length) {
+      return;
     }
-    entries.push(...batch);
-  }
-}
-
-function addCollectedFile(files: File[], file: File, enforceLimits: boolean): void {
-  files.push(file);
-  if (!enforceLimits) {
-    return;
-  }
-
-  const admission = createFolderLoadAdmission(getFolderLoadStats(files, true), DEFAULT_FOLDER_LOAD_LIMITS);
-  if (admission.exceeded) {
-    throw new FolderDropLimitExceeded(admission);
+    yield* batch;
   }
 }
 
