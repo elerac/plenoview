@@ -7,6 +7,7 @@ vscode-extension/.vscode-test
 vscode-extension/*.vsix
 .vite
 .playwright
+.playwright-cli/
 playwright-report
 coverage
 output

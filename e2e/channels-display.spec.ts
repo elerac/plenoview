@@ -126,8 +126,8 @@ test('auto exposure updates in None mode and pauses while Colormap is active', a
   await expect(openedImages.locator('option:checked')).toContainText('auto_exposure.exr', { timeout: 30000 });
   await expect(exposureValue).toHaveValue('0.0');
 
-  await selectColormapPalette(page, 'Viridis');
-  await expectColormapDisplayMode(page, 'Viridis');
+  await selectColormapPalette(page, 'viridis');
+  await expectColormapDisplayMode(page, 'viridis');
 
   await autoExposureButton.click();
   await expect(autoExposureButton).toHaveAttribute('aria-pressed', 'true');

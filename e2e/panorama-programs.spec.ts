@@ -2,12 +2,25 @@ import { expect, test } from './helpers/test';
 import { gotoViewerApp, openGalleryCbox } from './helpers/app';
 
 test('explains shader preparation until ready and clears the message on mode exit', async ({ page }, testInfo) => {
-  // Keep completion pending even when the browser's shader cache is warm.
+  // Hold completion even on a warm cache. Some SwiftShader builds lack the
+  // extension, so emulate its readiness query there and keep the real link check.
   await page.addInitScript(() => {
-    const getProgramParameter = WebGL2RenderingContext.prototype.getProgramParameter;
-    WebGL2RenderingContext.prototype.getProgramParameter = function (program, parameter) {
-      if (parameter === 0x91b1 && document.documentElement.hasAttribute('data-test-hold-shaders')) {
-        return false;
+    const prototype = WebGL2RenderingContext.prototype;
+    const { getExtension, getProgramParameter } = prototype;
+    const completionStatus = 0x91b1;
+    const emulated = new WeakSet<WebGL2RenderingContext>();
+    prototype.getExtension = function (this: WebGL2RenderingContext, name: string) {
+      const extension = getExtension.call(this, name);
+      if (!extension && name === 'KHR_parallel_shader_compile') {
+        emulated.add(this);
+        return { COMPLETION_STATUS_KHR: completionStatus };
+      }
+      return extension;
+    };
+    prototype.getProgramParameter = function (program, parameter) {
+      if (parameter === completionStatus) {
+        if (document.documentElement.hasAttribute('data-test-hold-shaders')) return false;
+        if (emulated.has(this)) return true;
       }
       return getProgramParameter.call(this, program, parameter);
     };
