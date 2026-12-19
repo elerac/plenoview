@@ -2,13 +2,16 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DECODE_HEAP_IDLE_TIMEOUT_MS,
+  DECODE_MEMORY_PRESSURE_RETRY_DELAY_MS,
   disposeDecodeWorker,
   loadExrOffMainThread,
+  retryDecodeMemoryAdmission,
   setDecodeMemoryReservationManager,
   setMaxDecodeWorkers
 } from '../src/exr-worker-client';
 import { getDefaultImageLoadWorkers } from '../src/image-load-workers';
 import type { DecodeErrorPayload } from '../src/exr-decode-context';
+import { readExrHeaders } from '../src/exr-metadata';
 import { DecodeMemoryReservationManager } from '../src/memory/memory-manager';
 import type { DecodedExrImage } from '../src/types';
 
@@ -462,9 +465,11 @@ describe('exr worker client', () => {
       });
     });
 
-    const pending = loadExrOffMainThread(new Uint8Array([1, 2, 3]), { filename: 'reserved.exr' });
+    const bytes = new Uint8Array(readFileSync(new URL('../public/cbox_rgb.exr', import.meta.url)));
+    const pending = loadExrOffMainThread(bytes, { filename: 'reserved.exr' });
     const request = workers[0]?.postMessage.mock.calls[0]?.[0] as { id: number };
-    expect(manager.getActiveReservationBytes()).toBeGreaterThan(0);
+    // This 256² RGB file is larger than the half-image scratch allowance.
+    expect(manager.getActiveReservationBytes()).toBe(2 * bytes.byteLength + 5 * 256 * 256 * 4);
 
     const decoded = createDecodedImage();
     workers[0]?.emitMessage({
@@ -544,21 +549,158 @@ describe('exr worker client', () => {
     expect(manager.getActiveReservationBytes()).toBe(0);
   });
 
-  it('throttles folder decodes under memory pressure and resumes without deadlock', async () => {
+  it('charges only data beyond the display estimate and falls back to the available window', async () => {
+    const manager = new DecodeMemoryReservationManager();
+    setDecodeMemoryReservationManager(manager);
+    const workers = installWorkerMock();
+    const box = [0, 0, 255, 255];
+    const plane = 256 * 256 * 4;
+    // Three decoded channels, the existing half-image scratch allowance and two display planes.
+    const baseline = 3 * plane + 1.5 * plane + 2 * plane;
+    for (const bytes of [
+      createWindowHeader(box),
+      createWindowHeader([-64, 32, 191, 287]),
+      createWindowHeader([32, 32, 63, 63]),
+      createWindowHeader(null, box),
+      createWindowHeader(box, null)
+    ]) {
+      const pending = loadExrOffMainThread(bytes);
+      expect(manager.getActiveReservationBytes()).toBe(bytes.byteLength + baseline);
+      const id = workers[0].postMessage.mock.lastCall![0].id;
+      workers[0].emitMessage({ id, ok: true, image: createDecodedImage() });
+      await pending;
+    }
+
+    const clipped = createWindowHeader([-2048, -1536, 2047, 1535]);
+    const pending = loadExrOffMainThread(clipped);
+    const excess = (4096 * 3072 - 256 * 256) * 3 * 4;
+    expect(manager.getActiveReservationBytes()).toBe(clipped.byteLength + baseline + excess);
+    const id = workers[0].postMessage.mock.lastCall![0].id;
+    workers[0].emitMessage({ id, ok: true, image: createDecodedImage() });
+    await pending;
+  });
+
+  it('sums multipart data windows while charging only one first display', async () => {
+    const manager = new DecodeMemoryReservationManager();
+    setDecodeMemoryReservationManager(manager);
+    const workers = installWorkerMock();
+    const first = createWindowHeader([0, 0, 127, 127]);
+    const second = createWindowHeader([-512, -512, 511, 511]);
+    const bytes = new Uint8Array(first.length + second.length - 8 + 1);
+    bytes.set(first);
+    bytes.set(second.subarray(8), first.length);
+    new DataView(bytes.buffer).setUint32(4, 2 | 0x1000, true);
+    const pending = loadExrOffMainThread(bytes);
+    const displayPlane = 256 * 256 * 4;
+    const data = (128 * 128 + 1024 * 1024) * 3 * 4;
+    expect(manager.getActiveReservationBytes()).toBe(bytes.length + data + 3 * displayPlane + 2 * displayPlane);
+    const id = workers[0].postMessage.mock.calls[0][0].id;
+    workers[0].emitMessage({ id, ok: true, image: createDecodedImage() });
+    await pending;
+  });
+
+  it('keeps extreme signed window bounds above the guard without overflowing reservation totals', async () => {
+    const limits = [-2147483648, -2147483648, 2147483647, 2147483647];
+    const manager = new DecodeMemoryReservationManager();
+    setDecodeMemoryReservationManager(manager);
+    const workers = installWorkerMock();
+    const bytes = createWindowHeader(limits, limits);
+    await expect(loadExrOffMainThread(bytes, { reservationReason: 'folder-load' }))
+      .rejects.toThrow(/background decode limit/);
+    const pending = loadExrOffMainThread(bytes, { reservationReason: 'active-open' });
+    expect(Number.isSafeInteger(manager.getActiveReservationBytes())).toBe(true);
+    expect(manager.getActiveReservationBytes()).toBeGreaterThan(manager.getHardGuardBytes());
+    const id = workers[0].postMessage.mock.calls[0][0].id;
+    workers[0].emitMessage({ id, ok: false, error: 'invalid layout' });
+    await expect(pending).rejects.toThrow('invalid layout');
+    expect(manager.getActiveReservationBytes()).toBe(0);
+  });
+
+  it.each([1, 2])('skips an impossible folder reservation and continues with %i worker(s)', async (limit) => {
+    setMaxDecodeWorkers(limit);
+    const workers = installWorkerMock();
+    const first = loadExrOffMainThread(new Uint8Array([1]));
+    const oversized = expect(loadExrOffMainThread(createWindowHeader([0, 0, 16383, 8191]), {
+      reservationReason: 'folder-load', filename: 'oversized.exr'
+    })).rejects.toMatchObject({
+      name: 'ExrDecodeError',
+      message: expect.stringMatching(/oversized\.exr.*background decode limit.*Open or reload it individually/),
+      decodeContext: expect.objectContaining({ filename: 'oversized.exr' })
+    });
+    const next = loadExrOffMainThread(new Uint8Array([2]), {
+      reservationReason: 'folder-load', filename: 'next.exr'
+    });
+    const worker = workers[0];
+    if (limit === 2) {
+      // Admission must fail even before the first worker frees its reservation.
+      await oversized;
+    }
+    worker.emitMessage({ id: worker.postMessage.mock.calls[0][0].id, ok: true, image: createDecodedImage() });
+    await first;
+    await oversized;
+    const nextWorker = workers[limit - 1];
+    const request = nextWorker.postMessage.mock.lastCall![0];
+    expect(request.filename).toBe('next.exr');
+    nextWorker.emitMessage({ id: request.id, ok: true, image: createDecodedImage() });
+    await expect(next).resolves.toEqual(createDecodedImage());
+  });
+
+  it('applies the same background limit on the main thread and allows individual opens and reloads', async () => {
+    vi.stubGlobal('Worker', undefined);
+    const runtime = await import('../src/exr');
+    const load = vi.spyOn(runtime, 'loadExr').mockResolvedValue(createDecodedImage());
+    const bytes = createWindowHeader([0, 0, 16383, 8191]);
+    await expect(loadExrOffMainThread(bytes, { reservationReason: 'background-load' }))
+      .rejects.toThrow(/background decode limit/);
+    expect(load).not.toHaveBeenCalled();
+    await loadExrOffMainThread(bytes, { reservationReason: 'active-open' });
+    await loadExrOffMainThread(bytes, { reservationReason: 'reload-cold-session' });
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a temporarily blocked main-thread decode and clears its pause timer', async () => {
+    vi.stubGlobal('Worker', undefined);
+    vi.useFakeTimers();
+    const runtime = await import('../src/exr');
+    const load = vi.spyOn(runtime, 'loadExr').mockResolvedValue(createDecodedImage());
+    const manager = new DecodeMemoryReservationManager();
+    setDecodeMemoryReservationManager(manager);
+    const busy = manager.reserveDecode({
+      sourceBytes: 0, estimatedDecodedBytes: 512 * 1024 * 1024,
+      estimatedScratchBytes: 0, estimatedFirstDisplayBytes: 0, reason: 'active-open'
+    });
+    const states: string[] = [];
+    const pending = loadExrOffMainThread(createWindowHeader([0, 0, 8191, 8191]), {
+      reservationReason: 'folder-load',
+      onDecodeAdmissionState: (state) => states.push(state.phase)
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(states).toEqual(['waitingForMemory']);
+    expect(load).not.toHaveBeenCalled();
+    manager.releaseReservation(busy?.id);
+    await vi.advanceTimersByTimeAsync(200);
+    await pending;
+    expect(states).toEqual(['waitingForMemory', 'started', 'released']);
+    expect(manager.getActiveReservationBytes()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('throttles oversized data windows under temporary pressure and resumes when memory is released', async () => {
+    vi.useFakeTimers();
     setMaxDecodeWorkers(2);
     const manager = new DecodeMemoryReservationManager({ displayCacheBudgetBytes: 64 * 1024 * 1024 });
     setDecodeMemoryReservationManager(manager);
     const workers = installWorkerMock();
     const firstStates: string[] = [];
     const secondStates: string[] = [];
-    const heavyBytes = new Uint8Array(40 * 1024 * 1024);
+    const heavyBytes = createWindowHeader([0, 0, 8191, 8191]);
 
     const first = loadExrOffMainThread(heavyBytes, {
       filename: 'first.exr',
       reservationReason: 'folder-load',
       onDecodeAdmissionState: (state) => firstStates.push(state.phase)
     });
-    const second = loadExrOffMainThread(new Uint8Array(heavyBytes.byteLength), {
+    const second = loadExrOffMainThread(heavyBytes.slice(), {
       filename: 'second.exr',
       reservationReason: 'folder-load',
       onDecodeAdmissionState: (state) => secondStates.push(state.phase)
@@ -567,6 +709,11 @@ describe('exr worker client', () => {
     expect(workers).toHaveLength(1);
     expect(workers[0]?.postMessage).toHaveBeenCalledTimes(1);
     expect(secondStates).toContain('waitingForMemory');
+    vi.advanceTimersByTime(DECODE_MEMORY_PRESSURE_RETRY_DELAY_MS);
+    expect(secondStates).toContain('pausedMemoryPressure');
+    retryDecodeMemoryAdmission();
+    expect(secondStates).toContain('retrying');
+    expect(workers).toHaveLength(1);
 
     const firstRequest = workers[0]?.postMessage.mock.calls[0]?.[0] as { id: number };
     workers[0]?.emitMessage({
@@ -590,6 +737,22 @@ describe('exr worker client', () => {
     expect(manager.getActiveReservationBytes()).toBe(0);
   });
 });
+
+// The worker is mocked. Keep just enough bytes to exercise the real header parser.
+function createWindowHeader(dataWindow: number[] | null, displayWindow: number[] | null = [0, 0, 255, 255]) {
+  const bytes = readFileSync(new URL('../public/cbox_rgb.exr', import.meta.url));
+  const { headers, offsetTableStart } = readExrHeaders(bytes);
+  for (const [name, bounds] of Object.entries({ dataWindow, displayWindow })) {
+    if (!bounds) {
+      bytes[bytes.indexOf(name)] = 'x'.charCodeAt(0);
+      continue;
+    }
+    const value = headers[0].attributes.find((attribute) => attribute.name === name)!.value;
+    const view = new DataView(value.buffer, value.byteOffset, value.byteLength);
+    bounds.forEach((coordinate, index) => view.setInt32(index * 4, coordinate, true));
+  }
+  return new Uint8Array(bytes.subarray(0, offsetTableStart));
+}
 
 function installWorkerMock(onCreate?: (worker: WorkerMock) => void): WorkerMock[] {
   const workers: WorkerMock[] = [];

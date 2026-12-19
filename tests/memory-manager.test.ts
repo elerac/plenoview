@@ -183,6 +183,19 @@ describe('decode memory reservations', () => {
     expect(manager.canAdmitDecode(createDecodeEstimate(50 * MB, 'background-load'))).toBe(false);
   });
 
+  it('distinguishes temporary contention from a request that can never fit alone', () => {
+    const manager = new DecodeMemoryReservationManager({ displayCacheBudgetBytes: 64 * MB });
+    manager.reserveDecode(createDecodeEstimate(200 * MB));
+    const waiting = createDecodeEstimate(50 * MB, 'folder-load');
+    expect(manager.canAdmitDecode(waiting)).toBe(false);
+    expect(manager.canAdmitDecodeAlone(waiting)).toBe(true);
+    expect(manager.canAdmitDecodeAlone(createDecodeEstimate(GB, 'folder-load'))).toBe(false);
+    expect(manager.canAdmitDecodeAlone(createDecodeEstimate(GB, 'background-load'))).toBe(false);
+    expect(manager.canAdmitDecodeAlone(createDecodeEstimate(GB, 'active-open'))).toBe(true);
+    expect(manager.canAdmitDecodeAlone(createDecodeEstimate(GB, 'reload-cold-session'))).toBe(true);
+    expect(manager.getActiveReservationBytes()).toBe(1000 * MB);
+  });
+
   it('releases reservations idempotently', () => {
     const manager = new DecodeMemoryReservationManager({ displayCacheBudgetBytes: 256 * MB });
     const reservation = manager.reserveDecode(createDecodeEstimate(1, 'folder-load'));

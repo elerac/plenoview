@@ -48,7 +48,7 @@ interface DecodeRequest {
   bytes: Uint8Array;
   filename: string | null;
   context: DecodeErrorContext;
-  reservationReason: DecodeMemoryReservationReason;
+  estimate: DecodeMemoryReservationEstimate;
   reservation: DecodeMemoryReservation | null;
   admissionState: 'ready' | 'waiting' | 'paused' | 'started';
   pauseTimer: ReturnType<typeof setTimeout> | null;
@@ -138,7 +138,7 @@ export async function loadExrOffMainThread(
       bytes,
       filename: context.filename,
       context,
-      reservationReason: options.reservationReason ?? 'active-open',
+      estimate: estimateDecodeMemoryReservation(context, options.reservationReason ?? 'active-open'),
       reservation: null,
       admissionState: 'ready',
       pauseTimer: null,
@@ -315,7 +315,7 @@ function createMainThreadDecodeRequest(
     bytes,
     filename: context.filename,
     context,
-    reservationReason: options.reservationReason ?? 'active-open',
+    estimate: estimateDecodeMemoryReservation(context, options.reservationReason ?? 'active-open'),
     reservation: null,
     admissionState: 'ready',
     pauseTimer: null,
@@ -326,9 +326,28 @@ function createMainThreadDecodeRequest(
   };
 }
 
+function tryReserveDecode(request: DecodeRequest): DecodeMemoryReservation | Error | null {
+  const reservation = decodeMemoryReservationManager.reserveDecode(request.estimate);
+  if (reservation || decodeMemoryReservationManager.canAdmitDecodeAlone(request.estimate)) {
+    return reservation;
+  }
+
+  // Waiting for other jobs cannot help. Fail just this file, so later results
+  // in an ordered folder load do not accumulate behind it.
+  const limitMiB = Math.floor(decodeMemoryReservationManager.getHardGuardBytes() / (1024 * 1024));
+  return createDecodeErrorFromPayload({
+    message: `Estimated memory for ${request.filename ?? 'this image'} exceeds the ${limitMiB} MiB background decode limit. ` +
+      'Open or reload it individually, or increase the display cache budget.',
+    context: request.context
+  });
+}
+
 async function reserveMainThreadDecode(request: DecodeRequest): Promise<void> {
   while (true) {
-    const reservation = decodeMemoryReservationManager.reserveDecode(estimateDecodeMemoryReservation(request));
+    const reservation = tryReserveDecode(request);
+    if (reservation instanceof Error) {
+      throw reservation;
+    }
     if (reservation) {
       request.reservation = reservation;
       clearDecodeMemoryPressurePause(request);
@@ -501,8 +520,13 @@ function reserveNextAdmissibleDecode(): { request: DecodeRequest; reservation: D
       continue;
     }
 
-    const estimate = estimateDecodeMemoryReservation(request);
-    const reservation = decodeMemoryReservationManager.reserveDecode(estimate);
+    const reservation = tryReserveDecode(request);
+    if (reservation instanceof Error) {
+      queuedDecodes.splice(index, 1);
+      rejectDecodeRequest(request, reservation);
+      index -= 1;
+      continue;
+    }
     if (!reservation) {
       markDecodeRequestWaitingForMemory(request);
       continue;
@@ -518,11 +542,17 @@ function reserveNextAdmissibleDecode(): { request: DecodeRequest; reservation: D
 }
 
 function markMemoryBlockedDecodeRequests(): void {
+  if (decodeMemoryReservationManager.getActiveReservationBytes() === 0) {
+    return;
+  }
   for (const request of queuedDecodes) {
     if (request.signal?.aborted) {
       continue;
     }
-    if (!decodeMemoryReservationManager.canAdmitDecode(estimateDecodeMemoryReservation(request))) {
+    if (
+      !decodeMemoryReservationManager.canAdmitDecode(request.estimate) &&
+      decodeMemoryReservationManager.canAdmitDecodeAlone(request.estimate)
+    ) {
       markDecodeRequestWaitingForMemory(request);
     }
   }
@@ -586,8 +616,8 @@ function startDecodeRequest(slot: DecodeWorkerSlot, request: DecodeRequest): voi
 }
 
 function getRequestDecodeThreadCount(request: DecodeRequest): number {
-  if (request.reservationReason === 'folder-load' ||
-      request.reservationReason === 'background-load') {
+  if (request.estimate.reason === 'folder-load' ||
+      request.estimate.reason === 'background-load') {
     return 1;
   }
   const hardwareConcurrency = typeof navigator !== 'undefined' &&
@@ -676,79 +706,76 @@ function buildDecodeResourceKey(id: number): string {
   return `decode:${id}`;
 }
 
-function estimateDecodeMemoryReservation(request: DecodeRequest): DecodeMemoryReservationEstimate {
-  const sourceBytes = request.bytes.byteLength;
-  const dimensions = estimateDecodeDimensions(request.context, sourceBytes);
-  const estimatedDecodedBytes = dimensions
-    ? dimensions.width * dimensions.height * dimensions.channelCount * 4
-    : sourceBytes * 12;
-  const estimatedScratchBytes = Math.max(sourceBytes, Math.ceil(estimatedDecodedBytes * 0.5));
-  const estimatedFirstDisplayBytes = dimensions
-    ? dimensions.width * dimensions.height * 4 * 2
+function estimateDecodeMemoryReservation(
+  context: DecodeErrorContext,
+  reason: DecodeMemoryReservationReason
+): DecodeMemoryReservationEstimate {
+  const sourceBytes = context.byteSize;
+  const planes = estimateDecodePlanes(context, sourceBytes);
+  const estimatedDecodedBytes = planes?.decodedBytes ?? sourceBytes * 12;
+  // TinyEXR expands all data windows before JS clips them to display windows.
+  // Charge only the excess over the existing estimate, keeping the usual
+  // scratch allowance for equal-sized windows and padded crops.
+  const excessDataBytes = Math.max(0, (planes?.dataBytes ?? 0) - estimatedDecodedBytes);
+  const estimatedScratchBytes = Math.max(sourceBytes, Math.ceil(estimatedDecodedBytes * 0.5)) + excessDataBytes;
+  const estimatedFirstDisplayBytes = planes
+    ? planes.displayPlaneBytes * 2
     : Math.max(sourceBytes * 2, Math.ceil(estimatedDecodedBytes * 0.25));
 
+  // Extreme int32 window coordinates can describe more than 2^53 samples.
+  // Keep the sum of all four fields representable without wrapping or rounding.
+  const maxFieldBytes = Math.floor(Number.MAX_SAFE_INTEGER / 4);
   return {
     sourceBytes,
-    estimatedDecodedBytes,
-    estimatedScratchBytes,
-    estimatedFirstDisplayBytes,
-    reason: request.reservationReason
+    estimatedDecodedBytes: Math.min(maxFieldBytes, estimatedDecodedBytes),
+    estimatedScratchBytes: Math.min(maxFieldBytes, estimatedScratchBytes),
+    estimatedFirstDisplayBytes: Math.min(maxFieldBytes, estimatedFirstDisplayBytes),
+    reason
   };
 }
 
-function estimateDecodeDimensions(
+function estimateDecodePlanes(
   context: DecodeErrorContext,
   sourceBytes: number
-): { width: number; height: number; channelCount: number } | null {
+): { decodedBytes: number; dataBytes: number; displayPlaneBytes: number } | null {
   const parts = context.headerSummary?.parts ?? [];
-  let totalDecodedSamples = 0;
-  let maxWidth = 0;
-  let maxHeight = 0;
+  let displayBytes = 0;
+  let dataBytes = 0;
+  let displayPlaneBytes = 0;
 
   for (const part of parts) {
-    const box = parseExrBox2i(part.displayWindow ?? part.dataWindow);
+    const dataPixels = parseWindowPixelCount(part.dataWindow);
+    const displayPixels = parseWindowPixelCount(part.displayWindow) || dataPixels;
     const channelCount = parseChannelCount(part.channels);
-    if (!box || channelCount <= 0) {
+    if (!displayPixels || channelCount <= 0) {
       continue;
     }
 
-    const width = Math.max(0, box.maxX - box.minX + 1);
-    const height = Math.max(0, box.maxY - box.minY + 1);
-    if (width <= 0 || height <= 0) {
-      continue;
-    }
-
-    maxWidth = Math.max(maxWidth, width);
-    maxHeight = Math.max(maxHeight, height);
-    totalDecodedSamples += width * height * channelCount;
+    const planeBytes = displayPixels * Float32Array.BYTES_PER_ELEMENT;
+    displayPlaneBytes = Math.max(displayPlaneBytes, planeBytes);
+    displayBytes += planeBytes * channelCount;
+    dataBytes += (dataPixels || displayPixels) * channelCount * Float32Array.BYTES_PER_ELEMENT;
   }
 
-  if (totalDecodedSamples <= 0 || maxWidth <= 0 || maxHeight <= 0) {
+  if (!displayPlaneBytes) {
     return null;
   }
 
-  const estimatedChannelCount = Math.max(1, Math.ceil(totalDecodedSamples / (maxWidth * maxHeight)));
-  const sourceWeightedChannelCount = Math.max(estimatedChannelCount, Math.ceil(sourceBytes / (maxWidth * maxHeight * 4)));
-  return {
-    width: maxWidth,
-    height: maxHeight,
-    channelCount: sourceWeightedChannelCount
-  };
+  const count = Math.ceil(Math.max(displayBytes, sourceBytes) / displayPlaneBytes);
+  return { decodedBytes: count * displayPlaneBytes, dataBytes, displayPlaneBytes };
 }
 
-function parseExrBox2i(value: string | null | undefined): { minX: number; minY: number; maxX: number; maxY: number } | null {
+function parseWindowPixelCount(value: string | null | undefined): number {
   const match = /^\[(-?\d+),(-?\d+)\]-\[(-?\d+),(-?\d+)\]$/u.exec(value?.trim() ?? '');
   if (!match) {
-    return null;
+    return 0;
   }
 
   const minX = Number(match[1]);
   const minY = Number(match[2]);
   const maxX = Number(match[3]);
   const maxY = Number(match[4]);
-  return Number.isFinite(minX) && Number.isFinite(minY) && Number.isFinite(maxX) && Number.isFinite(maxY)
-    ? { minX, minY, maxX, maxY }
-    : null;
+  return Math.max(0, maxX - minX + 1) * Math.max(0, maxY - minY + 1);
 }
 
 function parseChannelCount(value: string | null | undefined): number {

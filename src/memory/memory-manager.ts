@@ -119,16 +119,16 @@ export class DecodeMemoryReservationManager {
   }
 
   canAdmitDecode(estimate: DecodeMemoryReservationEstimate): boolean {
-    const normalized = normalizeDecodeReservationEstimate(estimate);
-    const activeReservationBytes = this.getActiveReservationBytes();
-    const totalReservedBytes = getDecodeReservationTotalBytes(normalized);
-    const hardGuardBytes = this.getHardGuardBytes();
+    return this.canAdmitWithReservedBytes(estimate, this.getActiveReservationBytes());
+  }
 
-    if (activeReservationBytes + totalReservedBytes <= hardGuardBytes) {
-      return true;
-    }
+  canAdmitDecodeAlone(estimate: DecodeMemoryReservationEstimate): boolean {
+    return this.canAdmitWithReservedBytes(estimate, 0);
+  }
 
-    return isPrivilegedDecodeReason(normalized.reason) && activeReservationBytes === 0;
+  private canAdmitWithReservedBytes(estimate: DecodeMemoryReservationEstimate, reservedBytes: number): boolean {
+    return reservedBytes + getDecodeReservationTotalBytes(estimate) <= this.getHardGuardBytes() ||
+      (reservedBytes === 0 && isPrivilegedDecodeReason(estimate.reason));
   }
 }
 
