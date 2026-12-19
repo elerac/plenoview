@@ -356,7 +356,41 @@ describe('spectral inspector', () => {
     expect(spectralPanel.classList.contains('is-collapsed')).toBe(true);
   });
 
-  it('toggles visibility and renders spectral plot points', () => {
+  it('uses only the latest sample when the plot loads and ignores a closed viewer', async () => {
+    installUiFixture();
+    const channel = { channelName: '520nm', wavelength: 520, seriesKey: '', seriesLabel: '' };
+    const readout = {
+      visible: true,
+      mode: 'Hover' as const,
+      pixel: { x: 0, y: 0 },
+      imageSize: { width: 2, height: 1 },
+      channels: [channel],
+      points: [{ ...channel, intensity: 1 }],
+      yAxis: null
+    };
+    const ui = new ViewerUi(createUiCallbacks());
+    const panel = document.getElementById('spectral-panel')!;
+    ui.setSpectralReadout(readout);
+    ui.setSpectralReadout({ ...readout, visible: false });
+    await vi.dynamicImportSettled();
+    expect(panel.classList.contains('hidden')).toBe(true);
+    expect(panel.querySelector('svg')).toBeNull();
+
+    ui.setSpectralReadout(readout);
+    ui.setSpectralReadout({ ...readout, points: [{ ...channel, intensity: 2 }] });
+    await vi.dynamicImportSettled();
+    expect(panel.querySelector('circle')?.getAttribute('data-intensity')).toBe('2');
+    ui.dispose();
+
+    installUiFixture();
+    const nextUi = new ViewerUi(createUiCallbacks());
+    nextUi.setSpectralReadout(readout);
+    nextUi.dispose();
+    await vi.dynamicImportSettled();
+    expect(document.querySelector('#spectral-panel svg')).toBeNull();
+  });
+
+  it('toggles visibility and renders spectral plot points', async () => {
     installUiFixture();
 
     const ui = new ViewerUi(createUiCallbacks());
@@ -377,6 +411,7 @@ describe('spectral inspector', () => {
       ],
       yAxis: null
     });
+    await vi.dynamicImportSettled();
 
     const spectralPanel = document.getElementById('spectral-panel') as HTMLElement;
     const spectralEmptyState = document.getElementById('spectral-empty-state') as HTMLElement;
@@ -450,7 +485,7 @@ describe('spectral inspector', () => {
     expect(spectralPanel.classList.contains('hidden')).toBe(true);
   });
 
-  it('renders spectral chart in measured CSS pixels and rerenders after plot resize', () => {
+  it('renders spectral chart in measured CSS pixels and rerenders after plot resize', async () => {
     installUiFixture();
 
     const spectralPlot = document.getElementById('spectral-plot') as HTMLElement;
@@ -474,6 +509,7 @@ describe('spectral inspector', () => {
       ],
       yAxis: null
     });
+    await vi.dynamicImportSettled();
 
     const initialSvg = document.querySelector<SVGSVGElement>('#spectral-plot svg');
     expect(initialSvg).not.toBeNull();
@@ -506,7 +542,7 @@ describe('spectral inspector', () => {
       .toBe('286');
   });
 
-  it('uses the raw spectral maximum as the y-axis endpoint for values above one', () => {
+  it('uses the raw spectral maximum as the y-axis endpoint for values above one', async () => {
     installUiFixture();
 
     const ui = new ViewerUi(createUiCallbacks());
@@ -527,6 +563,7 @@ describe('spectral inspector', () => {
       ],
       yAxis: null
     });
+    await vi.dynamicImportSettled();
 
     const points = Array.from(document.querySelectorAll<SVGCircleElement>('#spectral-plot .spectral-point'));
     const yTickLabels = Array.from(
@@ -538,7 +575,7 @@ describe('spectral inspector', () => {
     expect(yTickLabels).not.toContain('112.56');
   });
 
-  it('uses the raw spectral minimum as the y-axis endpoint when values are negative', () => {
+  it('uses the raw spectral minimum as the y-axis endpoint when values are negative', async () => {
     installUiFixture();
 
     const ui = new ViewerUi(createUiCallbacks());
@@ -559,6 +596,7 @@ describe('spectral inspector', () => {
       ],
       yAxis: null
     });
+    await vi.dynamicImportSettled();
 
     const points = Array.from(document.querySelectorAll<SVGCircleElement>('#spectral-plot .spectral-point'));
     const zeroLine = document.querySelector<SVGLineElement>('#spectral-plot .spectral-zero-line');
@@ -574,7 +612,7 @@ describe('spectral inspector', () => {
     expect(Number(zeroLine?.getAttribute('y2'))).toBeCloseTo(zeroY, 6);
   });
 
-  it('uses fixed signed y-axis ranges with a zero spectral reference line', () => {
+  it('uses fixed signed y-axis ranges with a zero spectral reference line', async () => {
     installUiFixture();
 
     const ui = new ViewerUi(createUiCallbacks());
@@ -596,6 +634,7 @@ describe('spectral inspector', () => {
         zeroCentered: true
       }
     });
+    await vi.dynamicImportSettled();
 
     const zeroLine = document.querySelector<SVGLineElement>('#spectral-plot .spectral-zero-line');
     const areaPath = document.querySelector<SVGPathElement>('#spectral-plot path');
@@ -610,7 +649,7 @@ describe('spectral inspector', () => {
     expect(areaPath?.getAttribute('d')?.startsWith(`M 42 ${zeroLine?.getAttribute('y1')}`)).toBe(true);
   });
 
-  it('keeps crowded min and max wavelength tick labels over normal tick labels', () => {
+  it('keeps crowded min and max wavelength tick labels over normal tick labels', async () => {
     installUiFixture();
 
     const ui = new ViewerUi(createUiCallbacks());
@@ -631,6 +670,7 @@ describe('spectral inspector', () => {
       ],
       yAxis: null
     });
+    await vi.dynamicImportSettled();
 
     const wavelengthTickLabels = Array.from(
       document.querySelectorAll<SVGTextElement>('#spectral-plot .spectral-tick-label--x')
@@ -641,7 +681,7 @@ describe('spectral inspector', () => {
   });
 });
 
-describe('metadata inspector', () => {
+describe('metadata inspector', async () => {
   it('starts with all inspector readout sections expanded and toggles them independently', () => {
     installUiFixture();
 

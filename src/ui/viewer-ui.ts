@@ -102,7 +102,7 @@ import type {
 import type { ProbeColorPreview } from '../probe';
 import { ProbeReadoutController, type ProbeCoordinateImageSize } from './probe-readout';
 import { setRoiReadout } from './roi-readout';
-import { SpectralPlotPanel } from './spectral-plot-panel';
+import type { SpectralPlotPanel } from './spectral-plot-panel';
 import { ThemeController } from './theme-controller';
 import { SettingsDialogController } from './settings-dialog';
 import {
@@ -443,7 +443,8 @@ export class ViewerUi implements Disposable {
   private activeExportColormapId = '';
   private readonly folderLoadDialog: FolderLoadDialogController;
   private readonly probeReadoutController: ProbeReadoutController;
-  private readonly spectralPlotPanel: SpectralPlotPanel;
+  private spectralPlotPanel: SpectralPlotPanel | null = null;
+  private pendingSpectralReadout: SpectralPlotReadoutModel | null = null;
   private readonly viewerStatePanel: ViewerStatePanel;
   private readonly dragDropController: DragDropController;
   private readonly collapsibleSectionsController: CollapsibleSectionsController;
@@ -711,7 +712,6 @@ export class ViewerUi implements Disposable {
     this.windowPreviewController = new WindowPreviewController(this.elements);
     this.folderLoadDialog = new FolderLoadDialogController(this.elements);
     this.probeReadoutController = new ProbeReadoutController(this.elements);
-    this.spectralPlotPanel = new SpectralPlotPanel(this.elements);
     this.viewerStatePanel = new ViewerStatePanel(this.elements, {
       onViewerViewStateChange: (patch) => {
         this.callbacks.onViewerViewStateChange(patch);
@@ -757,7 +757,6 @@ export class ViewerUi implements Disposable {
     this.disposables.addDisposable(this.globalKeyboardController);
     this.disposables.addDisposable(this.windowPreviewController);
     this.disposables.addDisposable(this.folderLoadDialog);
-    this.disposables.addDisposable(this.spectralPlotPanel);
     this.disposables.addDisposable(this.viewerStatePanel);
     this.disposables.addDisposable(this.dragDropController);
     this.disposables.addDisposable(this.collapsibleSectionsController);
@@ -822,6 +821,7 @@ export class ViewerUi implements Disposable {
 
     this.clearViewerKeyboardNavigationInput();
     this.closeExportDialogs();
+    this.pendingSpectralReadout = null;
     this.clearScreenshotSelectionMemory();
     this.hideScreenshotSelection();
     this.closeViewerContextMenu();
@@ -1847,7 +1847,31 @@ export class ViewerUi implements Disposable {
       return;
     }
 
-    this.spectralPlotPanel.setReadout(readout);
+    if (this.spectralPlotPanel) {
+      this.spectralPlotPanel.setReadout(readout);
+    } else if (this.pendingSpectralReadout) {
+      // A pointer move or a file switch can replace the sample during the import.
+      this.pendingSpectralReadout = readout;
+    } else if (readout.visible) {
+      this.pendingSpectralReadout = readout;
+      void this.loadSpectralPlot();
+    }
+  }
+
+  private async loadSpectralPlot(): Promise<void> {
+    try {
+      const { SpectralPlotPanel } = await import('./spectral-plot-panel');
+      if (!this.pendingSpectralReadout?.visible) return;
+      this.spectralPlotPanel = new SpectralPlotPanel(this.elements);
+      this.disposables.addDisposable(this.spectralPlotPanel);
+      this.spectralPlotPanel.setReadout(this.pendingSpectralReadout);
+    } catch {
+      if (this.pendingSpectralReadout?.visible) {
+        this.setError('Could not display the spectral plot. Reload the viewer to try again.');
+      }
+    } finally {
+      this.pendingSpectralReadout = null;
+    }
   }
 
   setMetadata(metadata: ExrMetadataEntry[] | null): void {
