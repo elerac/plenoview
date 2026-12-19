@@ -85,12 +85,13 @@ describe('export worker client', () => {
     const pending = zipFilesOffMainThread({
       'first.png': first,
       'second.png': second
-    });
+    }, { pngCompressionLevel: 0 });
 
     expect(workers).toHaveLength(1);
     const [request, transferables] = workers[0]?.postMessage.mock.calls[0] ?? [];
     expect(request).toMatchObject({
       type: 'zipFiles',
+      pngCompressionLevel: 0,
       files: {
         'first.png': first,
         'second.png': second
@@ -153,6 +154,29 @@ describe('export worker client', () => {
     });
     const entries = unzipSync(zipBytes);
     expect(entries['image.png']).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('stores large compressed PNGs directly and deflates metadata, small files and uncompressed images', async () => {
+    vi.stubGlobal('Worker', undefined);
+    const files = {
+      'render.PNG': new Uint8Array(80 * 1024).fill(0x5a),
+      'render.json': new Uint8Array(80 * 1024).fill(0x20),
+      'small.png': new Uint8Array(1024)
+    };
+    for (const pngCompressionLevel of [9, 0] as const) {
+      const zip = await zipFilesOffMainThread(files, { pngCompressionLevel });
+      const methods: Record<string, number> = {};
+      const unpacked = unzipSync(zip, {
+        filter: (entry) => {
+          methods[entry.name] = entry.compression;
+          return true;
+        }
+      });
+      expect(methods).toEqual({ 'render.PNG': pngCompressionLevel === 0 ? 8 : 0, 'render.json': 8, 'small.png': 8 });
+      for (const [name, data] of Object.entries(files)) {
+        expect(Buffer.from(unpacked[name]).equals(data)).toBe(true);
+      }
+    }
   });
 
   it('cancels fallback encoding while the encoder module loads', async () => {

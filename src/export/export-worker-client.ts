@@ -27,6 +27,7 @@ export interface EncodePngOffMainThreadOptions {
 }
 
 export interface ZipFilesOffMainThreadOptions {
+  pngCompressionLevel?: PngCompressionLevel;
   signal?: AbortSignal;
 }
 
@@ -46,7 +47,7 @@ export function zipFilesOffMainThread(
   files: Record<string, Uint8Array>,
   options: ZipFilesOffMainThreadOptions = {}
 ): Promise<Uint8Array> {
-  return submitExportTask({ type: 'zipFiles', files }, options.signal);
+  return submitExportTask({ type: 'zipFiles', files, pngCompressionLevel: options.pngCompressionLevel }, options.signal);
 }
 
 export function disposeExportWorker(error: Error = createAbortError('Export worker was terminated.')): void {
@@ -280,7 +281,7 @@ function prepareTransferableRequest(task: ExportTask): {
   }
 
   return {
-    request: { type: 'zipFiles', id, files },
+    request: { ...task, id, files },
     transferables: [...buffers]
   };
 }

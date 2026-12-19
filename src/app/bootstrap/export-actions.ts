@@ -422,7 +422,7 @@ export async function handleExportImage(
       const zipBytes = await zipFilesOffMainThread({
         [request.filename]: pngBytes,
         [jsonFilename]: createJsonBytes(metadata)
-      });
+      }, { pngCompressionLevel: request.pngCompressionLevel });
       assertActiveSessionCurrent(core.getState(), sourceSession);
       if (isDisposed()) {
         throw createAbortError('Viewer application has been disposed.');
@@ -619,7 +619,7 @@ export async function handleExportScreenshotRegions(
       total: request.regions.length,
       stage: 'packaging'
     });
-    const zipBytes = await zipFilesOffMainThread(files);
+    const zipBytes = await zipFilesOffMainThread(files, { pngCompressionLevel: request.pngCompressionLevel });
     assertActiveSessionCurrent(core.getState(), sourceSession);
     if (isDisposed()) {
       throw createAbortError('Viewer application has been disposed.');
@@ -770,7 +770,10 @@ export async function handleExportImageBatch(
       total: request.entries.length,
       stage: 'packaging'
     });
-    const zipBytes = await zipFilesOffMainThread(files, { signal: exportSignal });
+    const zipBytes = await zipFilesOffMainThread(files, {
+      pngCompressionLevel: request.pngCompressionLevel,
+      signal: exportSignal
+    });
     const zipBlob = createBlobFromBytes(zipBytes, 'application/zip');
     if (isDisposed()) {
       throw createAbortError('Viewer application has been disposed.');
