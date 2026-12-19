@@ -47,7 +47,7 @@ const THUMBNAIL_STATS_MAX_SAMPLES = 4096;
 export interface OpenedImageThumbnailPixels {
   width: number;
   height: number;
-  data: Uint8ClampedArray;
+  data: Uint8ClampedArray<ArrayBuffer>;
 }
 
 export interface OpenedImageThumbnailOptions {
@@ -81,31 +81,7 @@ export function createOpenedImageThumbnailDataUrl(
   state: ViewerSessionState,
   options: OpenedImageThumbnailOptions = {}
 ): string | null {
-  if (typeof document === 'undefined') {
-    return null;
-  }
-
-  const layer = decoded.layers[state.activeLayer] ?? null;
-  if (!layer || decoded.width <= 0 || decoded.height <= 0) {
-    return null;
-  }
-
-  try {
-    const pixels = buildDisplaySelectionThumbnailPixels(
-      layer,
-      decoded.width,
-      decoded.height,
-      state,
-      state.displaySelection,
-      OPENED_IMAGE_THUMBNAIL_SIZE,
-      null,
-      options
-    );
-
-    return createOpenedImageThumbnailDataUrlFromPixels(pixels);
-  } catch {
-    return null;
-  }
+  return createThumbnailDataUrl(decoded, state, state.displaySelection, OPENED_IMAGE_THUMBNAIL_SIZE, null, options);
 }
 
 export function buildOpenedImageThumbnailPixels(
@@ -134,6 +110,17 @@ export function createChannelViewThumbnailDataUrl(
   preview: ThumbnailPreviewOptions | null = null,
   options: OpenedImageThumbnailOptions = {}
 ): string | null {
+  return createThumbnailDataUrl(decoded, state, selection, CHANNEL_VIEW_THUMBNAIL_SIZE, preview, options);
+}
+
+function createThumbnailDataUrl(
+  decoded: DecodedExrImage,
+  state: ViewerSessionState,
+  selection: DisplaySelection | null,
+  maxEdge: number,
+  preview: ThumbnailPreviewOptions | null,
+  options: OpenedImageThumbnailOptions
+): string | null {
   if (typeof document === 'undefined') {
     return null;
   }
@@ -150,7 +137,7 @@ export function createChannelViewThumbnailDataUrl(
       decoded.height,
       state,
       selection,
-      CHANNEL_VIEW_THUMBNAIL_SIZE,
+      maxEdge,
       preview,
       options
     );
@@ -227,9 +214,13 @@ export function buildDisplaySelectionThumbnailPixels(
         options.exposureRange ?? DEFAULT_EXPOSURE_RANGE
       )
     : null;
-  const exposureScale = sampledAutoExposure
-    ? Math.pow(2, sampledAutoExposure.exposureEv)
-    : Math.pow(2, state.exposureEv);
+  const exposureScale = scalarThumbnail ? 1 : Math.pow(2, sampledAutoExposure?.exposureEv ?? state.exposureEv);
+  const colormapOptions = {
+    exposureEv: colormapPreview?.colormapExposureEv,
+    gamma: colormapPreview?.colormapGamma,
+    zeroCentered: colormapPreview?.colormapZeroCentered,
+    reverse: colormapPreview?.colormapReversed
+  };
   const useImageAlpha = selectionUsesImageAlpha(effectiveSelection);
   const useStokesDegreeModulation = useColormapPreview &&
     isStokesDegreeModulationEnabled(effectiveSelection, colormapPreview!.stokesDegreeModulation);
@@ -239,16 +230,16 @@ export function buildDisplaySelectionThumbnailPixels(
   );
 
   for (let y = 0; y < thumbnailHeight; y += 1) {
+    const sourceY = Math.min(
+      displaySize.height - 1,
+      Math.max(0, Math.floor(((y + 0.5) / thumbnailHeight) * displaySize.height))
+    );
     for (let x = 0; x < thumbnailWidth; x += 1) {
       const outIndex = (y * thumbnailWidth + x) * 4;
 
       const sourceX = Math.min(
         displaySize.width - 1,
         Math.max(0, Math.floor(((x + 0.5) / thumbnailWidth) * displaySize.width))
-      );
-      const sourceY = Math.min(
-        displaySize.height - 1,
-        Math.max(0, Math.floor(((y + 0.5) / thumbnailHeight) * displaySize.height))
       );
       const sourceIndex = sourceY * displaySize.width + sourceX;
 
@@ -258,12 +249,7 @@ export function buildDisplaySelectionThumbnailPixels(
           computeRec709Luminance(sample.r, sample.g, sample.b),
           colormapPreview.colormapRange,
           colormapPreview.colormapLut,
-          {
-            exposureEv: colormapPreview.colormapExposureEv,
-            gamma: colormapPreview.colormapGamma,
-            zeroCentered: colormapPreview.colormapZeroCentered,
-            reverse: colormapPreview.colormapReversed
-          }
+          colormapOptions
         );
         if (useStokesDegreeModulation) {
           rgb = modulateRgbBytesHsv(
@@ -277,45 +263,28 @@ export function buildDisplaySelectionThumbnailPixels(
           );
         }
 
-        const alpha = useImageAlpha ? clamp01(sample.a) : 1;
         thumbnailData[outIndex + 0] = rgb[0];
         thumbnailData[outIndex + 1] = rgb[1];
         thumbnailData[outIndex + 2] = rgb[2];
-        thumbnailData[outIndex + 3] = Math.round(alpha * 255);
       } else {
         readDisplaySelectionPixelValuesAtIndex(evaluator, sourceIndex, sample);
-        const alpha = useImageAlpha ? clamp01(sample.a) : 1;
-
-        let r = sample.r;
-        let g = sample.g;
-        let b = sample.b;
-
-        if (scalarThumbnail && stats && stats.scalarMax > stats.scalarMin) {
-          const value = clamp01((r - stats.scalarMin) / (stats.scalarMax - stats.scalarMin));
-          r = value;
-          g = value;
-          b = value;
+        if (stats && stats.scalarMax > stats.scalarMin) {
+          const value = clamp01((sample.r - stats.scalarMin) / (stats.scalarMax - stats.scalarMin));
+          const gray = linearToDisplayGammaByte(value, state.displayGamma);
+          thumbnailData[outIndex + 0] = gray;
+          thumbnailData[outIndex + 1] = gray;
+          thumbnailData[outIndex + 2] = gray;
         } else if (normalMapThumbnail) {
-          thumbnailData[outIndex + 0] = normalMapDisplayByte(r);
-          thumbnailData[outIndex + 1] = normalMapDisplayByte(g);
-          thumbnailData[outIndex + 2] = normalMapDisplayByte(b);
-          thumbnailData[outIndex + 3] = Math.round(alpha * 255);
-          continue;
-        } else if (!scalarThumbnail) {
-          r *= exposureScale;
-          g *= exposureScale;
-          b *= exposureScale;
+          thumbnailData[outIndex + 0] = normalMapDisplayByte(sample.r);
+          thumbnailData[outIndex + 1] = normalMapDisplayByte(sample.g);
+          thumbnailData[outIndex + 2] = normalMapDisplayByte(sample.b);
+        } else {
+          thumbnailData[outIndex + 0] = linearToDisplayGammaByte(sample.r * exposureScale, state.displayGamma);
+          thumbnailData[outIndex + 1] = linearToDisplayGammaByte(sample.g * exposureScale, state.displayGamma);
+          thumbnailData[outIndex + 2] = linearToDisplayGammaByte(sample.b * exposureScale, state.displayGamma);
         }
-
-        const displayR = linearToDisplayGammaByte(r, state.displayGamma);
-        const displayG = linearToDisplayGammaByte(g, state.displayGamma);
-        const displayB = linearToDisplayGammaByte(b, state.displayGamma);
-
-        thumbnailData[outIndex + 0] = displayR;
-        thumbnailData[outIndex + 1] = displayG;
-        thumbnailData[outIndex + 2] = displayB;
-        thumbnailData[outIndex + 3] = Math.round(alpha * 255);
       }
+      thumbnailData[outIndex + 3] = useImageAlpha ? Math.round(clamp01(sample.a) * 255) : 255;
     }
   }
 
@@ -342,7 +311,7 @@ export function createOpenedImageThumbnailDataUrlFromPixels(
     return null;
   }
 
-  context.putImageData(new ImageData(new Uint8ClampedArray(pixels.data), pixels.width, pixels.height), 0, 0);
+  context.putImageData(new ImageData(pixels.data, pixels.width, pixels.height), 0, 0);
   return canvas.toDataURL('image/png');
 }
 

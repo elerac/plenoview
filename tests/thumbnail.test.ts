@@ -75,6 +75,21 @@ const redBlackGreenLut: ColormapLut = {
 };
 
 describe('thumbnail rendering', () => {
+  it.each([
+    { values: [1, 2, 5], expected: 0.25 },
+    { values: [0.25, 0.25, 0.25], expected: 0.25 }
+  ])('preserves mono gamma and alpha independently of exposure for $values', ({ values, expected }) => {
+    const layer = createLayerFromChannels({ Y: values, A: [1, 0.5, 0] }, 'beauty');
+    const state = createThumbnailState({
+      displaySelection: createChannelMonoSelection('Y', 'A'),
+      exposureEv: 3,
+      displayGamma: 2
+    });
+    const thumbnail = buildOpenedImageThumbnailPixels(layer, 3, 1, state);
+    const gray = linearToDisplayGammaByte(expected, state.displayGamma);
+    expect(readPixel(thumbnail.data, thumbnail.width, 20, 6)).toEqual([gray, gray, gray, 128]);
+  });
+
   it('normalizes mono thumbnails from sampled min and max', () => {
     const layer = createLayerFromChannels({
       Y: [0, 2]
