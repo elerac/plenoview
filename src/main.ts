@@ -24,4 +24,12 @@ void bootstrapApp({
     originalDispose();
   };
   runInitialBootstrapLoad(params, app);
+}, (error: unknown) => {
+  // A stale or interrupted deployment can leave the selected UI chunk unavailable.
+  const banner = document.getElementById('error-banner');
+  if (banner) {
+    banner.textContent = 'Plenoview could not start. Reload the page to try again.';
+    banner.classList.remove('hidden');
+  }
+  console.error('Failed to load the viewer.', error);
 });

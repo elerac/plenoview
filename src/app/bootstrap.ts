@@ -3,7 +3,8 @@ import { ViewerInteraction } from '../interaction/viewer-interaction';
 import { LoadQueueService } from '../services/load-queue';
 import { readStoredImageLoadWorkers } from '../image-load-workers';
 import { setMaxDecodeWorkers } from '../exr-worker-client';
-import { EmbedViewerUi } from '../embed/embed-viewer-ui';
+import { serializeChannelThumbnailRequestKey } from '../channel-thumbnail-keys';
+import type { DisplaySelection } from '../display-model';
 import {
   applyEmbedViewerStateSnapshot,
   createEmbedViewerStateSnapshot,
@@ -28,16 +29,11 @@ import {
   startLocalFileHandoffSender
 } from '../embed/local-file-handoff';
 import { ViewerAppCore } from './viewer-app-core';
-import { createViewerUi, promoteActiveChannelThumbnail } from './bootstrap/create-ui';
 import {
   createBootstrapServices,
   disposeBootstrapServices,
   type BootstrapServices
 } from './bootstrap/create-services';
-import {
-  createColormapExportPixelsResolver,
-  createImageExportPixelsResolver
-} from './bootstrap/export-actions';
 import { registerBootstrapEffects } from './bootstrap/register-effects';
 import { createViewerInteraction, initializeViewportLifecycle } from './bootstrap/viewport-lifecycle';
 import { installE2EHooks } from './e2e-hooks';
@@ -108,60 +104,34 @@ export async function bootstrapApp(options: BootstrapAppOptions = {}): Promise<A
     },
     onError: reportDesktopError
   });
-  const resolveColormapExportPixels = createColormapExportPixelsResolver({
-    core,
-    isDisposed
-  });
-  const resolveImageExportPixels = createImageExportPixelsResolver({
-    core,
-    getRenderCache: () => {
-      if (!services) {
-        throw createAbortError('Viewer application has not finished initializing.');
-      }
-      return services.renderCache;
-    },
-    getRenderer: () => {
-      if (!services) {
-        throw createAbortError('Viewer application has not finished initializing.');
-      }
-      return services.renderer;
-    },
-    getDisplayController: () => {
-      if (!services) {
-        throw createAbortError('Viewer application has not finished initializing.');
-      }
-      return services.displayController;
-    },
-    isDisposed
-  });
   const getServices = (): BootstrapServices => {
     if (!services) {
       throw createAbortError('Viewer application has not finished initializing.');
     }
     return services;
   };
+  const onChannelSelection = (selection: DisplaySelection): void => {
+    const { channelThumbnailService, displayController } = getServices();
+    promoteActiveChannelThumbnail(core, channelThumbnailService, selection);
+    void displayController.applyDisplaySelection(selection);
+  };
   const ui: ViewerRuntimeUi = options.mode === 'embed'
-    ? new EmbedViewerUi({
+    ? new (await import('../embed/embed-viewer-ui')).EmbedViewerUi({
         bottomPanel: embedBottomPanelMode,
-        onChannelSelection: (selection) => {
-          promoteActiveChannelThumbnail(core, () => getServices().channelThumbnailService, selection);
-          void getServices().displayController.applyDisplaySelection(selection);
-        },
+        onChannelSelection,
         onOpenFull: () => {
           app.openFullViewer();
         }
       })
-    : createViewerUi({
+    : (await import('./bootstrap/create-ui')).createViewerUi({
         core,
         getSessionController: () => getServices().sessionController,
         getDisplayController: () => getServices().displayController,
-        getChannelThumbnailService: () => getServices().channelThumbnailService,
+        onChannelSelection,
         getRenderCache: () => getServices().renderCache,
         getRenderer: () => getServices().renderer,
         getInteraction: () => interaction,
         host,
-        resolveColormapExportPixels,
-        resolveImageExportPixels,
         onImageLoadWorkersChange: (workerCount) => {
           loadQueue.setMaxWorkers(workerCount);
           setMaxDecodeWorkers(workerCount);
@@ -418,6 +388,35 @@ function normalizeViewerStateSnapshotForProbeCapability(
     ...state,
     lockedPixel: null
   };
+}
+
+function promoteActiveChannelThumbnail(
+  core: ViewerAppCore,
+  channelThumbnailService: BootstrapServices['channelThumbnailService'],
+  selection: DisplaySelection
+): void {
+  const state = core.getState();
+  const activeSession = selectActiveSession(state);
+  if (!activeSession) {
+    return;
+  }
+
+  const requestKey = serializeChannelThumbnailRequestKey({
+    sessionId: activeSession.id,
+    activeLayer: state.sessionState.activeLayer,
+    selection,
+    exposureEv: state.sessionState.channelThumbnailExposureEv,
+    displayGamma: state.sessionState.channelThumbnailDisplayGamma,
+    stokesDegreeModulation: state.sessionState.stokesDegreeModulation,
+    stokesAolpDegreeModulationMode: state.sessionState.stokesAolpDegreeModulationMode,
+    stokesAolpDegreeModulationGamma: state.sessionState.stokesAolpDegreeModulationGamma,
+    maskInvalidStokesVectors: state.maskInvalidStokesVectors,
+    spectralRgbGroupingEnabled: state.spectralRgbGroupingEnabled,
+    channelRecognitionSettings: state.channelRecognitionSettings,
+    channelRecognitionNameRules: state.channelRecognitionNameRules
+  });
+
+  channelThumbnailService.promoteRequest(requestKey);
 }
 
 async function configureDesktopChrome(host: ViewerHost, options: DesktopChromeSetupOptions): Promise<void> {

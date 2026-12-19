@@ -49,6 +49,7 @@ import type {
   ViewerSessionState,
   VisualizationMode
 } from '../../types';
+import type { UiCallbacks } from '../../ui/viewer-ui';
 import type { WebGlExrRenderer } from '../../renderer';
 import { presentDesktopError, type ExportSaveResult, type ExportSink } from '../../platform';
 
@@ -91,20 +92,6 @@ interface ImageExportResolverDependencies {
 }
 
 interface ExportImageActionDependencies {
-  core: ViewerAppCore;
-  resolveImageExportPixels: ReturnType<typeof createImageExportPixelsResolver>;
-  exportSink?: ExportSink;
-  isDisposed: () => boolean;
-}
-
-interface CopyImageToClipboardActionDependencies {
-  core: ViewerAppCore;
-  resolveImageExportPixels: ReturnType<typeof createImageExportPixelsResolver>;
-  exportSink?: ExportSink;
-  isDisposed: () => boolean;
-}
-
-interface ExportScreenshotRegionsActionDependencies {
   core: ViewerAppCore;
   resolveImageExportPixels: ReturnType<typeof createImageExportPixelsResolver>;
   exportSink?: ExportSink;
@@ -171,6 +158,39 @@ const BROWSER_EXPORT_SINK: ExportSink = {
     ]);
   }
 };
+
+type ExportCallbacks = Pick<UiCallbacks,
+  | 'onExportImage'
+  | 'onCopyImageToClipboard'
+  | 'onExportScreenshotRegions'
+  | 'onResolveExportImagePreview'
+  | 'onExportImageBatch'
+  | 'onResolveExportImageBatchPreview'
+  | 'onExportColormap'
+  | 'onResolveExportColormapPreview'
+>;
+
+export function createExportCallbacks(
+  dependencies: ImageExportResolverDependencies & { exportSink: ExportSink }
+): ExportCallbacks {
+  const resolveImageExportPixels = createImageExportPixelsResolver(dependencies);
+  const resolveColormapExportPixels = createColormapExportPixelsResolver(dependencies);
+  const image = { ...dependencies, resolveImageExportPixels };
+  return {
+    onExportImage: (request, progress) => handleExportImage(request, image, progress),
+    onCopyImageToClipboard: (scale) => handleCopyImageToClipboard(image, scale),
+    onExportScreenshotRegions: (request, progress) => handleExportScreenshotRegions(request, image, progress),
+    onResolveExportImagePreview: (request, signal) =>
+      resolveImageExportPixels(request, { signal, previewMaxLongestEdge: 256 }),
+    onExportImageBatch: (request, signal, progress) =>
+      handleExportImageBatch(request, signal, dependencies, progress),
+    onResolveExportImageBatchPreview: (request, signal) =>
+      resolveExportImageBatchPreviewPixels(request, signal, { ...dependencies, previewMaxLongestEdge: 64 }),
+    onExportColormap: (request) => handleExportColormap(request, { ...dependencies, resolveColormapExportPixels }),
+    onResolveExportColormapPreview: (request, signal) =>
+      resolveColormapExportPixels(request, { signal, previewMaxLongestEdge: 256 })
+  };
+}
 
 export function createColormapExportPixelsResolver({
   core,
@@ -459,7 +479,7 @@ export async function handleCopyImageToClipboard({
   resolveImageExportPixels,
   exportSink = BROWSER_EXPORT_SINK,
   isDisposed
-}: CopyImageToClipboardActionDependencies, scale: CopyImageScale = 1): Promise<void> {
+}: ExportImageActionDependencies, scale: CopyImageScale = 1): Promise<void> {
   if (isDisposed()) {
     throw createAbortError('Viewer application has been disposed.');
   }
@@ -509,7 +529,7 @@ export async function handleExportScreenshotRegions(
     resolveImageExportPixels,
     exportSink = BROWSER_EXPORT_SINK,
     isDisposed
-  }: ExportScreenshotRegionsActionDependencies,
+  }: ExportImageActionDependencies,
   onProgress?: ExportProgressReporter
 ): Promise<ExportSaveResult> {
   if (isDisposed()) {

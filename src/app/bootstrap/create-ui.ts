@@ -1,32 +1,14 @@
 import { createDefaultDisplayCacheBudgetPreference } from '../../display-cache';
-import { serializeChannelThumbnailRequestKey } from '../../channel-thumbnail-keys';
 import { ViewerUi, type UiCallbacks } from '../../ui/viewer-ui';
 import { imageToScreen } from '../../interaction/image-geometry';
 import { getPanoramaProjectionDiameter } from '../../interaction/panorama-geometry';
-import {
-  handleCopyImageToClipboard,
-  handleExportColormap,
-  handleExportImage,
-  handleExportImageBatch,
-  handleExportScreenshotRegions,
-  resolveExportImageBatchPreviewPixels
-} from './export-actions';
-import type { ExportImagePixels } from '../../export/export-pixels';
 import { mergeRenderState } from '../../view-state';
 import { resolveDisplayImageSize } from '../../display-size';
 import { selectActiveSession } from '../viewer-app-selectors';
-import { ViewerAppCore } from '../viewer-app-core';
+import type { ViewerAppCore } from '../viewer-app-core';
 import type { DisplayController } from '../../controllers/display-controller';
 import type { SessionController } from '../../controllers/session-controller';
 import type {
-  ExportColormapPreviewRequest,
-  ExportColormapRequest,
-  ExportImageBatchPreviewRequest,
-  ExportImageBatchRequest,
-  ExportImagePreviewRequest,
-  ExportImageRequest,
-  ExportScreenshotRegionsRequest,
-  ExportProgressUpdate,
   OpenedImageDropPlacement,
   ViewerKeyboardNavigationInput,
   ViewerKeyboardZoomInput,
@@ -36,7 +18,6 @@ import type {
 } from '../../types';
 import type { StokesColormapDefaultGroup, StokesColormapDefaultSetting } from '../../stokes';
 import type { RenderCacheService } from '../../services/render-cache-service';
-import type { ChannelThumbnailService } from '../../services/channel-thumbnail-service';
 import type { WebGlExrRenderer } from '../../renderer';
 import type { DisplaySelection } from '../../display-model';
 import { saveStoredInvalidValueWarningSetting } from '../../invalid-value-warning-settings';
@@ -52,19 +33,11 @@ interface CreateViewerUiDependencies {
   core: ViewerAppCore;
   getSessionController: () => SessionController;
   getDisplayController: () => DisplayController;
-  getChannelThumbnailService: () => ChannelThumbnailService;
+  onChannelSelection: (selection: DisplaySelection) => void;
   getRenderCache: () => RenderCacheService;
   getRenderer: () => WebGlExrRenderer;
   getInteraction: () => InteractionInputBridge | null;
   host: ViewerHost;
-  resolveColormapExportPixels: (
-    request: ExportColormapPreviewRequest | ExportColormapRequest,
-    options?: { signal?: AbortSignal; previewMaxLongestEdge?: number }
-  ) => Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
-  resolveImageExportPixels: (
-    request?: ExportImagePreviewRequest | ExportImageRequest,
-    options?: { signal?: AbortSignal; previewMaxLongestEdge?: number; outputScale?: number }
-  ) => Promise<ExportImagePixels>;
   onImageLoadWorkersChange: (workerCount: number) => void;
   isDisposed: () => boolean;
 }
@@ -73,16 +46,21 @@ export function createViewerUi({
   core,
   getSessionController,
   getDisplayController,
-  getChannelThumbnailService,
+  onChannelSelection,
   getRenderCache,
   getRenderer,
   getInteraction,
   host,
-  resolveColormapExportPixels,
-  resolveImageExportPixels,
   onImageLoadWorkersChange,
   isDisposed
 }: CreateViewerUiDependencies): ViewerUi {
+  const exportDependencies = { core, getRenderCache, getRenderer, getDisplayController, exportSink: host, isDisposed };
+  let exportCallbacks: ReturnType<typeof import('./export-actions').createExportCallbacks> | undefined;
+  const getExports = async () => {
+    if (exportCallbacks) return exportCallbacks;
+    const { createExportCallbacks } = await import('./export-actions');
+    return exportCallbacks ??= createExportCallbacks(exportDependencies);
+  };
   const callbacks: UiCallbacks = {
     onOpenFileClick: () => {
       host.openFiles({
@@ -118,78 +96,14 @@ export function createViewerUi({
         }
       });
     },
-    onExportImage: async (
-      request: ExportImageRequest,
-      onProgress?: (update: ExportProgressUpdate) => void
-    ) => {
-      return await handleExportImage(request, {
-        core,
-        resolveImageExportPixels,
-        exportSink: host,
-        isDisposed
-      }, onProgress);
-    },
-    onCopyImageToClipboard: async (scale) => {
-      await handleCopyImageToClipboard({
-        core,
-        resolveImageExportPixels,
-        exportSink: host,
-        isDisposed
-      }, scale);
-    },
-    onExportScreenshotRegions: async (
-      request: ExportScreenshotRegionsRequest,
-      onProgress?: (update: ExportProgressUpdate) => void
-    ) => {
-      return await handleExportScreenshotRegions(request, {
-        core,
-        resolveImageExportPixels,
-        exportSink: host,
-        isDisposed
-      }, onProgress);
-    },
-    onResolveExportImagePreview: async (request, signal) => {
-      return await resolveImageExportPixels(request, {
-        signal,
-        previewMaxLongestEdge: 256
-      });
-    },
-    onExportImageBatch: async (
-      request: ExportImageBatchRequest,
-      signal: AbortSignal,
-      onProgress?: (update: ExportProgressUpdate) => void
-    ) => {
-      return await handleExportImageBatch(request, signal, {
-        core,
-        getRenderCache,
-        getRenderer,
-        exportSink: host,
-        isDisposed
-      }, onProgress);
-    },
-    onResolveExportImageBatchPreview: async (request: ExportImageBatchPreviewRequest, signal: AbortSignal) => {
-      return await resolveExportImageBatchPreviewPixels(request, signal, {
-        core,
-        getRenderCache,
-        getRenderer,
-        isDisposed,
-        previewMaxLongestEdge: 64
-      });
-    },
-    onExportColormap: async (request: ExportColormapRequest) => {
-      return await handleExportColormap(request, {
-        core,
-        resolveColormapExportPixels,
-        exportSink: host,
-        isDisposed
-      });
-    },
-    onResolveExportColormapPreview: async (request, signal) => {
-      return await resolveColormapExportPixels(request, {
-        signal,
-        previewMaxLongestEdge: 256
-      });
-    },
+    onExportImage: async (...args) => (await getExports()).onExportImage(...args),
+    onCopyImageToClipboard: async (...args) => (await getExports()).onCopyImageToClipboard(...args),
+    onExportScreenshotRegions: async (...args) => (await getExports()).onExportScreenshotRegions(...args),
+    onResolveExportImagePreview: async (...args) => (await getExports()).onResolveExportImagePreview(...args),
+    onExportImageBatch: async (...args) => (await getExports()).onExportImageBatch(...args),
+    onResolveExportImageBatchPreview: async (...args) => (await getExports()).onResolveExportImageBatchPreview(...args),
+    onExportColormap: async (...args) => (await getExports()).onExportColormap(...args),
+    onResolveExportColormapPreview: async (...args) => (await getExports()).onResolveExportColormapPreview(...args),
     onFileSelected: (file) => {
       void getSessionController().enqueueFiles([file]);
     },
@@ -398,10 +312,7 @@ export function createViewerUi({
     onLayerChange: (layerIndex) => {
       getDisplayController().setActiveLayer(layerIndex);
     },
-    onRgbGroupChange: (mapping) => {
-      promoteActiveChannelThumbnail(core, getChannelThumbnailService, mapping);
-      void getDisplayController().applyDisplaySelection(mapping);
-    },
+    onRgbGroupChange: onChannelSelection,
     onColormapChange: (colormapId) => {
       void getDisplayController().setActiveColormap(colormapId);
     },
@@ -481,35 +392,6 @@ export function createViewerUi({
   };
 
   return new ViewerUi(callbacks, host.appFullscreen);
-}
-
-export function promoteActiveChannelThumbnail(
-  core: ViewerAppCore,
-  getChannelThumbnailService: () => ChannelThumbnailService,
-  selection: DisplaySelection
-): void {
-  const state = core.getState();
-  const activeSession = selectActiveSession(state);
-  if (!activeSession) {
-    return;
-  }
-
-  const requestKey = serializeChannelThumbnailRequestKey({
-    sessionId: activeSession.id,
-    activeLayer: state.sessionState.activeLayer,
-    selection,
-    exposureEv: state.sessionState.channelThumbnailExposureEv,
-    displayGamma: state.sessionState.channelThumbnailDisplayGamma,
-    stokesDegreeModulation: state.sessionState.stokesDegreeModulation,
-    stokesAolpDegreeModulationMode: state.sessionState.stokesAolpDegreeModulationMode,
-    stokesAolpDegreeModulationGamma: state.sessionState.stokesAolpDegreeModulationGamma,
-    maskInvalidStokesVectors: state.maskInvalidStokesVectors,
-    spectralRgbGroupingEnabled: state.spectralRgbGroupingEnabled,
-    channelRecognitionSettings: state.channelRecognitionSettings,
-    channelRecognitionNameRules: state.channelRecognitionNameRules
-  });
-
-  getChannelThumbnailService().promoteRequest(requestKey);
 }
 
 function resolveVisiblePanoramaRect(hfovDeg: number, viewport: ViewportInfo): ViewportRect | null {
