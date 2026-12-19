@@ -1,9 +1,5 @@
 import {
   buildRgbGroupLabel,
-  getDisplaySelectionOptionLabel,
-  isMuellerMatrixSelection,
-  isSpectralRgbSelection,
-  isStokesSelection,
   serializeDisplaySelectionKey,
   type ChannelMonoSelection,
   type ChannelRgbSelection,
@@ -510,9 +506,18 @@ function resolveAlphaChannelForChannelWithRules(
 export function pickDefaultRecognizedCandidate(
   result: ChannelRecognitionResult
 ): RecognizedChannelCandidate | null {
-  return result.candidates
-    .filter((candidate) => candidate.availability.defaultEligible)
-    .sort((a, b) => a.priority - b.priority || a.sourceOrder - b.sourceOrder || a.key.localeCompare(b.key))[0] ?? null;
+  let best: RecognizedChannelCandidate | null = null;
+  for (const candidate of result.candidates) {
+    if (!candidate.availability.defaultEligible) continue;
+    if (!best || compareDefaultCandidates(candidate, best) < 0) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function compareDefaultCandidates(a: RecognizedChannelCandidate, b: RecognizedChannelCandidate): number {
+  return a.priority - b.priority || a.sourceOrder - b.sourceOrder || a.key.localeCompare(b.key);
 }
 
 export function findRecognizedCandidateForSelection(
@@ -705,7 +710,6 @@ function buildMergedSingleChannelCandidates(
   }
 
   const grayscaleChannel = pickGrayscaleDisplayChannel(channelNames, nameRules);
-  const fallbackChannel = pickFallbackDisplayChannel(channelNames, nameRules);
   const candidates: SingleChannelCandidate[] = [];
   for (const channelName of orderSingleChannelNames(channelNames)) {
     if (groupedComponentChannels.has(channelName) || consumedAlphaChannels.has(channelName)) {
@@ -745,7 +749,7 @@ function buildMergedSingleChannelCandidates(
       mergedParentKey: null,
       splitChildren: buildSingleChannelSplitChildren(selection),
       hiddenInMergedChannelView: spectralParentKeyByChannel.has(channelName),
-      priority: getSingleChannelDefaultPriority(channelName, grayscaleChannel, fallbackChannel),
+      priority: getSingleChannelDefaultPriority(channelName, grayscaleChannel),
       defaultEligible: true
     }));
   }
@@ -1273,8 +1277,7 @@ function getComponentLikeSourceOrderBase(
 
 function getSingleChannelDefaultPriority(
   channelName: string,
-  grayscaleChannel: string | null,
-  fallbackChannel: string | null
+  grayscaleChannel: string | null
 ): number {
   if (isExactYChannel(channelName)) {
     return DEFAULT_PRIORITY_EXACT_Y;
@@ -1284,9 +1287,7 @@ function getSingleChannelDefaultPriority(
     return DEFAULT_PRIORITY_GRAYSCALE;
   }
 
-  return channelName === fallbackChannel
-    ? DEFAULT_PRIORITY_FALLBACK
-    : DEFAULT_PRIORITY_FALLBACK;
+  return DEFAULT_PRIORITY_FALLBACK;
 }
 
 function getSingleChannelDefaultReason(priority: number): ChannelRecognitionMetadata['defaultReason'] {
@@ -1302,20 +1303,9 @@ function getSingleChannelDefaultReason(priority: number): ChannelRecognitionMeta
 }
 
 function orderSingleChannelNames(channelNames: readonly string[]): string[] {
-  return channelNames
-    .map((channelName, index) => ({ channelName, index }))
-    .sort((left, right) => {
-      const exactYComparison = Number(isExactYChannel(right.channelName)) - Number(isExactYChannel(left.channelName));
-      if (exactYComparison !== 0) {
-        return exactYComparison;
-      }
-
-      const naturalComparison = compareChannelNamesNaturally(left.channelName, right.channelName);
-      return naturalComparison !== 0
-        ? naturalComparison
-        : left.index - right.index;
-    })
-    .map(({ channelName }) => channelName);
+  return [...channelNames].sort((left, right) =>
+    Number(isExactYChannel(right)) - Number(isExactYChannel(left)) || compareChannelNamesNaturally(left, right)
+  );
 }
 
 function getSingleChannelSourceOrder(
@@ -1382,15 +1372,13 @@ function pickGrayscaleDisplayChannel(
     return channelNames[0] ?? null;
   }
 
-  const nonAlphaChannels = channelNames.filter((channelName) => !isAlphaChannelWithRules(channelName, nameRules));
-  return nonAlphaChannels.length === 1 ? nonAlphaChannels[0] ?? null : null;
-}
-
-function pickFallbackDisplayChannel(
-  channelNames: readonly string[],
-  nameRules: CompiledChannelRecognitionNameRules
-): string | null {
-  return channelNames.find((channelName) => !isAlphaChannelWithRules(channelName, nameRules)) ?? channelNames[0] ?? null;
+  let grayscale: string | null = null;
+  for (const name of channelNames) {
+    if (isAlphaChannelWithRules(name, nameRules)) continue;
+    if (grayscale !== null) return null;
+    grayscale = name;
+  }
+  return grayscale;
 }
 
 function getDisplayMappingChannelCount(mapping: DisplayChannelMapping): number {
@@ -1482,23 +1470,6 @@ function isMuellerMatrixElementName(value: string): boolean {
 
 function isMuellerMatrixRgbComponentSuffix(value: string | undefined): value is 'R' | 'G' | 'B' {
   return value === 'R' || value === 'G' || value === 'B';
-}
-
-export function isRecognizedSelectionType(selection: DisplaySelection | null): boolean {
-  return Boolean(
-    selection &&
-    (
-      isStokesSelection(selection) ||
-      isSpectralRgbSelection(selection) ||
-      isMuellerMatrixSelection(selection) ||
-      selection.kind === 'channelRgb' ||
-      selection.kind === 'channelMono'
-    )
-  );
-}
-
-export function getRecognizedSelectionLabel(selection: DisplaySelection): string {
-  return getDisplaySelectionOptionLabel(selection);
 }
 
 function resolveChannelRecognitionConfig(config: ChannelRecognitionConfig): ResolvedChannelRecognitionConfig {

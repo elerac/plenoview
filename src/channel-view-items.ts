@@ -212,17 +212,6 @@ export function pruneExpandedChannelStackKeys(
   return new Set([...expandedStackKeys].filter((key) => validStackKeys.has(key)));
 }
 
-export function findChannelViewStackForValue(
-  channelNames: string[],
-  items: readonly ChannelViewItem[],
-  value: string,
-  config: ChannelViewItemsConfig = {}
-): ChannelViewStackInfo | null {
-  return buildChannelViewStacks(channelNames, items, config).find((stack) => (
-    stack.parentValue === value || stack.childValues.includes(value)
-  )) ?? null;
-}
-
 export function findSelectedChannelViewItem<T extends Pick<ChannelViewItem, 'selection'>>(
   items: readonly T[],
   selected: DisplaySelection | null

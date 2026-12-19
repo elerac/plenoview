@@ -206,17 +206,6 @@ export function getSpectralRgbDisplayOptions(
   });
 }
 
-export function findSelectedSpectralRgbDisplayOption(
-  options: readonly SpectralRgbDisplayOption[],
-  selected: DisplaySelection | null
-): SpectralRgbDisplayOption | null {
-  if (!isSpectralRgbSelection(selected)) {
-    return null;
-  }
-
-  return options.find((option) => option.selection.seriesKey === selected.seriesKey) ?? null;
-}
-
 export function isSpectralRgbDisplayAvailable(
   channelNames: string[],
   selection: DisplaySelection | null,
@@ -227,36 +216,6 @@ export function isSpectralRgbDisplayAvailable(
   }
 
   return detectSpectralChannelsForSeries(channelNames, selection.seriesKey, config).length >= MIN_SPECTRAL_CHANNEL_COUNT;
-}
-
-export function isSpectralRgbSplitChannel(
-  channelNames: string[],
-  channelName: string,
-  config: SpectralRecognitionConfig = {}
-): boolean {
-  return getSpectralRgbSplitChannelNames(channelNames, config).has(channelName);
-}
-
-export function getSpectralRgbSplitChannelNames(
-  channelNames: string[],
-  config: SpectralRecognitionConfig = {}
-): Set<string> {
-  const splitChannelNames = new Set<string>();
-  for (const channels of detectSpectralRgbChannelSeries(channelNames, config)) {
-    for (const channel of channels) {
-      splitChannelNames.add(channel.channelName);
-    }
-  }
-
-  return splitChannelNames;
-}
-
-export function findFirstSpectralRgbSplitChannel(
-  channelNames: string[],
-  seriesKey: string,
-  config: SpectralRecognitionConfig = {}
-): string | null {
-  return detectSpectralChannelsForSeries(channelNames, seriesKey, config)[0]?.channelName ?? null;
 }
 
 export function findSpectralRgbSeriesKeyForChannel(

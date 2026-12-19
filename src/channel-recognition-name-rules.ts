@@ -576,10 +576,6 @@ export function parseRgbMuellerMatrixChannelNameWithRules(
   return element && rgb ? { element, rgb } : null;
 }
 
-export function isDefaultChannelRecognitionNameRules(rules: ChannelRecognitionNameRules): boolean {
-  return sameChannelRecognitionNameRules(rules, createDefaultChannelRecognitionNameRules());
-}
-
 function execNamedRule(
   rule: CompiledNameRule,
   value: string

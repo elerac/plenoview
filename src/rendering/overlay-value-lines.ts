@@ -64,29 +64,19 @@ export function buildOverlayValueLines(
   return lines;
 }
 
-export function getOverlayValueLineCount(state: OverlayLabelState): number {
-  const useScalarColormap = state.visualizationMode === 'colormap' && !isNormalMapSelection(state.displaySelection);
-  const colorLineCount = useScalarColormap || isMonoSelection(state.displaySelection)
-    ? 1
-    : isTwoComponentChannelRgbSelection(state.displaySelection)
-      ? 2
-      : 3;
-  return selectionUsesOverlayAlpha(state.displaySelection) ? colorLineCount + 1 : colorLineCount;
-}
-
 function isTwoComponentChannelRgbSelection(selection: ViewerState['displaySelection']): boolean {
   return Boolean(selection && selection.kind === 'channelRgb' && !selection.b);
 }
 
 function overlayLabelColorForChannel(channelName: string): string {
   if (channelName === 'R' || channelName.endsWith('.R')) {
-    return 'rgba(255, 120, 120, 0.96)';
+    return OVERLAY_RGB_LABEL_COLORS[0];
   }
   if (channelName === 'G' || channelName.endsWith('.G')) {
-    return 'rgba(120, 255, 140, 0.96)';
+    return OVERLAY_RGB_LABEL_COLORS[1];
   }
   if (channelName === 'B' || channelName.endsWith('.B')) {
-    return 'rgba(120, 170, 255, 0.96)';
+    return OVERLAY_RGB_LABEL_COLORS[2];
   }
   return OVERLAY_MONO_LABEL_COLOR;
 }
@@ -107,8 +97,4 @@ function overlayLabelColorForSelection(selection: ViewerState['displaySelection'
   }
 
   return OVERLAY_MONO_LABEL_COLOR;
-}
-
-function selectionUsesOverlayAlpha(selection: ViewerState['displaySelection']): boolean {
-  return Boolean(isChannelSelection(selection) && getSelectionAlpha(selection));
 }

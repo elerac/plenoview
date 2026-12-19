@@ -8,7 +8,6 @@ import {
   isStokesAngleSelection,
   isStokesDegreeModulationParameter,
   isStokesSelection,
-  sameDisplaySelection,
   type DisplaySelection,
   type StokesAolpDegreeModulationMode,
   type StokesDegreeModulationState,
@@ -157,14 +156,6 @@ export const DEFAULT_STOKES_PARAMETER_VISIBILITY_SETTINGS: StokesParameterVisibi
   top: true,
   normalized: true
 };
-
-const STOKES_COLORMAP_DEFAULT_GROUP_LABELS: Record<StokesColormapDefaultGroup, string> = {
-  aolp: 'AoLP',
-  degree: 'Degree',
-  cop: 'CoP',
-  top: 'ToP',
-  normalized: 'Normalized'
-};
 const RGB_STOKES_SUFFIXES = new Set<string>(['R', 'G', 'B']);
 
 type StokesChannelComponent = 'S0' | 'S1' | 'S2' | 'S3';
@@ -220,14 +211,6 @@ export function cloneStokesParameterVisibilitySettings(
     top: Boolean(settings.top),
     normalized: Boolean(settings.normalized)
   };
-}
-
-export function getStokesColormapDefaultGroupLabel(group: StokesColormapDefaultGroup): string {
-  return STOKES_COLORMAP_DEFAULT_GROUP_LABELS[group];
-}
-
-export function isStokesColormapDefaultGroup(value: string): value is StokesColormapDefaultGroup {
-  return STOKES_COLORMAP_DEFAULT_GROUPS.includes(value as StokesColormapDefaultGroup);
 }
 
 export function detectScalarStokesChannels(
@@ -442,21 +425,6 @@ export function getStokesDisplayOptions(
   }
 
   return options;
-}
-
-export function findSelectedStokesDisplayOption(
-  options: StokesDisplayOption[],
-  selected: DisplaySelection | null
-): StokesDisplayOption | null {
-  if (!isStokesSelection(selected)) {
-    return null;
-  }
-
-  return options.find((option) => sameDisplaySelection(option.selection, selected)) ?? null;
-}
-
-export function isStokesDisplaySelection(selection: DisplaySelection | null): selection is StokesSelection {
-  return isStokesSelection(selection);
 }
 
 export function getStokesColormapDefaultGroup(

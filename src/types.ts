@@ -41,7 +41,6 @@ export type {
   ChannelSelection,
   DisplaySelection,
   MuellerMatrixSelection,
-  RgbSuffix,
   StokesAngleParameter,
   StokesAngleSelection,
   StokesAolpDegreeModulationMode,

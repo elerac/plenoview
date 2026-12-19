@@ -344,20 +344,6 @@ export function readMuellerMatrixPixelValue(
   return readPixelChannelValue(layer, sourceIndex, channels.elements[element]);
 }
 
-export function getMuellerMatrixRgbComponentChannels(
-  channels: RgbMuellerMatrixChannels,
-  component: MuellerMatrixRgbComponent
-): MuellerMatrixChannels {
-  switch (component) {
-    case 'R':
-      return channels.r;
-    case 'G':
-      return channels.g;
-    case 'B':
-      return channels.b;
-  }
-}
-
 function buildMuellerMatrixDisplayOption(channels: MuellerMatrixChannels): MuellerMatrixDisplayOption {
   const suffix = channels.suffix ?? null;
   return {

@@ -443,27 +443,6 @@ export function serializeDepthSource(source: DepthSource): string {
     : source.channelName;
 }
 
-export function parseDepthSourceValue(
-  value: string | null | undefined,
-  channelNames: readonly string[]
-): DepthSource | null {
-  if (!value) {
-    return null;
-  }
-
-  if (value.startsWith(POSITION_DEPTH_SOURCE_PREFIX)) {
-    const base = value.slice(POSITION_DEPTH_SOURCE_PREFIX.length);
-    return getPositionDepthSources(channelNames).find((source) => source.base === base) ?? null;
-  }
-
-  return channelNames.includes(value)
-    ? {
-        kind: 'scalarDepth',
-        channelName: value
-      }
-    : null;
-}
-
 export function isXyzPositionDepthSourceValue(value: string | null | undefined): boolean {
   return Boolean(value?.startsWith(POSITION_DEPTH_SOURCE_PREFIX));
 }

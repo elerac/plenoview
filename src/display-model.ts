@@ -1,5 +1,3 @@
-export type RgbSuffix = 'R' | 'G' | 'B' | 'A';
-
 export type StokesParameter =
   | 'aolp'
   | 'dolp'
@@ -251,10 +249,6 @@ export function isStokesAngleParameter(parameter: StokesParameter): parameter is
   return parameter === 'aolp' || parameter === 'cop' || parameter === 'top';
 }
 
-export function isStokesScalarParameter(parameter: StokesParameter): parameter is StokesScalarParameter {
-  return !isStokesAngleParameter(parameter);
-}
-
 export function isStokesDegreeModulationParameter(
   parameter: StokesParameter | null
 ): parameter is StokesDegreeModulationParameter {
@@ -267,10 +261,6 @@ export function getStokesDegreeModulationLabel(
   return parameter && isStokesDegreeModulationParameter(parameter)
     ? STOKES_DEGREE_MODULATION_LABELS[parameter]
     : null;
-}
-
-export function getDisplaySelectionParameter(selection: DisplaySelection | null): StokesParameter | null {
-  return isStokesSelection(selection) ? selection.parameter : null;
 }
 
 export function getDisplaySelectionValueLabel(selection: DisplaySelection | null): string | null {
@@ -321,16 +311,8 @@ export function getDisplaySelectionOptionLabel(selection: DisplaySelection): str
   }
 }
 
-export function parseRgbChannelName(channelName: string): { base: string; suffix: RgbSuffix } | null {
-  return parseChannelNameSuffix(channelName, ['R', 'G', 'B', 'A'] as const);
-}
-
 export function buildRgbGroupLabel(base: string, hasAlpha: boolean): string {
   return buildComponentGroupLabel(base, ['R', 'G', 'B'], hasAlpha);
-}
-
-export function isAlphaChannel(channelName: string): boolean {
-  return channelName === 'A' || channelName.endsWith('.A');
 }
 
 function formatChannelRgbSelectionLabel(selection: ChannelRgbSelection): string {
