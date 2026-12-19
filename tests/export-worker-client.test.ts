@@ -155,6 +155,14 @@ describe('export worker client', () => {
     expect(entries['image.png']).toEqual(new Uint8Array([1, 2, 3]));
   });
 
+  it('cancels fallback encoding while the encoder module loads', async () => {
+    vi.stubGlobal('Worker', undefined);
+    const controller = new AbortController();
+    const pending = encodePngOffMainThread(createPixels(), { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('removes queued work when its signal aborts before the worker starts it', async () => {
     const workers = installWorkerMock();
     const first = encodePngOffMainThread(createPixels());

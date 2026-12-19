@@ -10,7 +10,7 @@ import {
   parsePngCompressionLevel,
   renderPixelsToCanvas,
   type ExportImagePixels
-} from '../export-image';
+} from '../export/export-preview';
 import { DisposableBag, isAbortError, type Disposable } from '../lifecycle';
 import {
   DEFAULT_PNG_COMPRESSION_LEVEL,

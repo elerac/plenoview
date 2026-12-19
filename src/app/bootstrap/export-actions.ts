@@ -1,4 +1,3 @@
-import { zipSync } from 'fflate';
 import { findColormapIdByLabel, getColormapAsset, loadColormapLut, type ColormapLut } from '../../colormaps';
 import { cloneDisplayLuminanceRange, resolveColormapAutoRange } from '../../colormap-range';
 import { computeRec709Luminance } from '../../color';
@@ -9,7 +8,6 @@ import {
   readDisplaySelectionPixelValuesAtIndex,
   resolveDisplaySelectionEvaluator
 } from '../../display/evaluator';
-import { createPngBlobFromPixels } from '../../export-image';
 import { encodePngOffMainThread, zipFilesOffMainThread } from '../../export/export-worker-client';
 import { buildColormapExportPixels, type ExportImagePixels } from '../../export/export-pixels';
 import { cloneScreenshotRegionCrop } from '../../export/screenshot-region';
@@ -395,7 +393,7 @@ export async function handleExportImage(
       assertActiveSessionCurrent(core.getState(), sourceSession);
     }
     emitSingleExportProgress(onProgress, request, 'encoding');
-    const blob = await createPngBlobFromPixels(pixels, {
+    const pngBytes = await encodePngOffMainThread(pixels, {
       compressionLevel: request.pngCompressionLevel
     });
     if (sourceSession) {
@@ -421,17 +419,21 @@ export async function handleExportImage(
           invalidValueWarningEnabled: stateSnapshot.invalidValueWarningEnabled
         })
       });
-      const zipBlob = createZipBlob({
-        [request.filename]: new Uint8Array(await blob.arrayBuffer()),
-        [jsonFilename]: new Uint8Array(await createJsonBlob(metadata).arrayBuffer())
+      const zipBytes = await zipFilesOffMainThread({
+        [request.filename]: pngBytes,
+        [jsonFilename]: createJsonBytes(metadata)
       });
-      return await exportSink.saveBlob(zipBlob, {
+      assertActiveSessionCurrent(core.getState(), sourceSession);
+      if (isDisposed()) {
+        throw createAbortError('Viewer application has been disposed.');
+      }
+      return await exportSink.saveBlob(createBlobFromBytes(zipBytes, 'application/zip'), {
         filename: buildScreenshotMetadataBundleFilename(request.filename),
         title: 'Export Screenshot Metadata',
         extensions: ['zip']
       });
     } else {
-      return await exportSink.saveBlob(blob, {
+      return await exportSink.saveBlob(createBlobFromBytes(pngBytes, 'image/png'), {
         filename: request.filename,
         title: 'Export Image',
         extensions: ['png']
@@ -462,30 +464,30 @@ export async function handleCopyImageToClipboard({
     throw createAbortError('Viewer application has been disposed.');
   }
 
-  let pngBlob: Promise<Blob> | null = null;
   try {
     exportSink.validateCopyPngBlob?.();
 
     const stateSnapshot = core.getState();
     const sourceSession = selectActiveSession(stateSnapshot);
-    pngBlob = (async () => {
-      const pixels = await resolveImageExportPixels(
-        { mode: 'image' },
-        scale === 1 ? undefined : { outputScale: scale }
-      );
-      if (sourceSession) {
-        assertActiveSessionCurrent(core.getState(), sourceSession);
-      }
-      return await createPngBlobFromPixels(pixels);
-    })();
-
-    await exportSink.copyPngBlob(await pngBlob);
+    const pixels = await resolveImageExportPixels(
+      { mode: 'image' },
+      scale === 1 ? undefined : { outputScale: scale }
+    );
+    if (sourceSession) {
+      assertActiveSessionCurrent(core.getState(), sourceSession);
+    }
+    const pngBytes = await encodePngOffMainThread(pixels);
+    if (isDisposed()) {
+      throw createAbortError('Viewer application has been disposed.');
+    }
+    if (sourceSession) {
+      assertActiveSessionCurrent(core.getState(), sourceSession);
+    }
+    await exportSink.copyPngBlob(createBlobFromBytes(pngBytes, 'image/png'));
     if (sourceSession) {
       assertActiveSessionCurrent(core.getState(), sourceSession);
     }
   } catch (error) {
-    void pngBlob?.catch(() => {});
-
     if (isDisposed()) {
       throw error instanceof Error ? error : createAbortError('Viewer application has been disposed.');
     }
@@ -571,11 +573,11 @@ export async function handleExportScreenshotRegions(
         stage: 'encoding',
         currentFilename: outputFilename
       });
-      const blob = await createPngBlobFromPixels(pixels, {
+      const pngBytes = await encodePngOffMainThread(pixels, {
         compressionLevel: request.pngCompressionLevel
       });
       assertActiveSessionCurrent(core.getState(), sourceSession);
-      files[outputFilename] = new Uint8Array(await blob.arrayBuffer());
+      files[outputFilename] = pngBytes;
 
       if (request.includeReproductionMetadata) {
         const jsonFilename = buildReproductionMetadataFilename(outputFilename);
@@ -602,7 +604,7 @@ export async function handleExportScreenshotRegions(
             regionCount: region.count
           }
         });
-        files[jsonFilename] = new Uint8Array(await createJsonBlob(metadata).arrayBuffer());
+        files[jsonFilename] = createJsonBytes(metadata);
       }
 
       onProgress?.({
@@ -617,7 +619,12 @@ export async function handleExportScreenshotRegions(
       total: request.regions.length,
       stage: 'packaging'
     });
-    return await exportSink.saveBlob(createZipBlob(files), {
+    const zipBytes = await zipFilesOffMainThread(files);
+    assertActiveSessionCurrent(core.getState(), sourceSession);
+    if (isDisposed()) {
+      throw createAbortError('Viewer application has been disposed.');
+    }
+    return await exportSink.saveBlob(createBlobFromBytes(zipBytes, 'application/zip'), {
       filename: request.archiveFilename,
       title: 'Export Screenshot Regions',
       extensions: ['zip']
@@ -942,14 +949,14 @@ export async function handleExportColormap(
 
   try {
     const pixels = await resolveColormapExportPixels(request);
-    const blob = await createPngBlobFromPixels(pixels, {
+    const pngBytes = await encodePngOffMainThread(pixels, {
       compressionLevel: request.pngCompressionLevel
     });
     if (isDisposed()) {
       throw createAbortError('Viewer application has been disposed.');
     }
 
-    return await exportSink.saveBlob(blob, {
+    return await exportSink.saveBlob(createBlobFromBytes(pngBytes, 'image/png'), {
       filename: request.filename,
       title: 'Export Colormap',
       extensions: ['png']
@@ -1498,24 +1505,18 @@ export function triggerBrowserDownload(blob: Blob, filename: string): void {
   }, 1000);
 }
 
-function createJsonBlob(metadata: ScreenshotReproductionMetadataV2): Blob {
-  return new Blob([serializeScreenshotReproductionMetadata(metadata)], {
-    type: 'application/json'
-  });
-}
-
 function createJsonBytes(metadata: ScreenshotReproductionMetadataV2): Uint8Array {
-  return Uint8Array.from(new TextEncoder().encode(serializeScreenshotReproductionMetadata(metadata)));
-}
-
-function createZipBlob(files: Record<string, Uint8Array>): Blob {
-  const zipBytes = zipSync(files);
-  return createBlobFromBytes(zipBytes, 'application/zip');
+  const bytes = new TextEncoder().encode(serializeScreenshotReproductionMetadata(metadata));
+  // fflate checks instanceof Uint8Array. TextEncoder can belong to a different realm.
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 function createBlobFromBytes(bytes: Uint8Array, type: string): Blob {
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  return new Blob([buffer], { type });
+  // Blob snapshots the supplied view, including its offset and length.
+  const data = bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes);
+  return new Blob([data], { type });
 }
 
 function emitSingleExportProgress(

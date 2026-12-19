@@ -1,8 +1,8 @@
-import { createAbortError, isAbortError, throwIfAborted } from '../lifecycle';
+import { createAbortError, throwIfAborted } from '../lifecycle';
 import ExportWorker from './export-worker.ts?worker';
 import type { ExportImagePixels } from './export-pixels';
 import type { PngCompressionLevel } from '../types';
-import { runExportTask, type ExportTask, type ExportWorkerRequest, type ExportWorkerResponse } from './export-task';
+import type { ExportTask, ExportWorkerRequest, ExportWorkerResponse } from './export-task';
 
 interface ExportWorkerJob {
   request: ExportWorkerRequest;
@@ -238,33 +238,19 @@ function cleanupExportWorkerJob(job: ExportWorkerJob): void {
 }
 
 function drainQueuedJobsOnMainThread(): void {
-  while (queuedJobs.length > 0) {
-    const job = queuedJobs.shift();
-    if (!job) {
-      return;
-    }
-
-    try {
-      const bytes = runExportTaskOnMainThread(job.request, job.signal);
-      cleanupExportWorkerJob(job);
-      job.resolve(bytes);
-    } catch (error) {
-      rejectExportWorkerJob(job, error instanceof Error ? error : new Error('Export worker task failed.'));
-    }
+  for (const job of queuedJobs.splice(0)) {
+    cleanupExportWorkerJob(job);
+    void runExportTaskOnMainThread(job.request, job.signal).then(job.resolve, job.reject);
   }
 }
 
-function runExportTaskOnMainThread(task: ExportTask, signal?: AbortSignal): Uint8Array {
+async function runExportTaskOnMainThread(task: ExportTask, signal?: AbortSignal): Promise<Uint8Array> {
   const operation = task.type === 'encodePng' ? 'PNG encoding' : 'ZIP packaging';
   try {
+    const { runExportTask } = await import('./export-task');
     throwIfSignalAborted(signal, `${operation} was aborted.`);
-    const bytes = runExportTask(task);
-    throwIfSignalAborted(signal, `${operation} was aborted.`);
-    return bytes;
+    return runExportTask(task);
   } catch (error) {
-    if (isAbortError(error)) {
-      throw error;
-    }
     throw error instanceof Error ? error : new Error(`${operation} failed.`);
   }
 }

@@ -10,7 +10,7 @@ import {
   parsePngCompressionLevel,
   renderPixelsToCanvas,
   type ExportImagePixels
-} from '../export-image';
+} from '../export/export-preview';
 import {
   buildScaledScreenshotRegion,
   cloneScreenshotRegionCrop,

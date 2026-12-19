@@ -9,13 +9,12 @@ import {
   buildColormapExportPixels,
   buildExportImagePixels
 } from '../src/export/export-pixels';
+import { createPngBytesFromPixels } from '../src/export-image';
 import {
-  createPngBytesFromPixels,
   createPngDataUrlFromPixels,
-  createPngBlobFromPixels,
   parsePngCompressionLevel,
   renderPixelsToCanvas
-} from '../src/export-image';
+} from '../src/export/export-preview';
 import { MUELLER_MATRIX_ELEMENTS } from '../src/mueller';
 import { createDefaultStokesDegreeModulation } from '../src/stokes';
 import { createChannelRgbSelection, createLayerFromChannels, createMuellerMatrixSelection } from './helpers/state-fixtures';
@@ -314,7 +313,7 @@ describe('export image pixels', () => {
     expect(Array.from(pixels.data.slice((15 * 4), (16 * 4)))).toEqual([255, 255, 255, 255]);
   });
 
-  it('encodes valid compressed PNG bytes from the rgba buffer', async () => {
+  it('encodes valid compressed PNG bytes from the RGBA buffer', () => {
     const pixels = {
       width: 2,
       height: 2,
@@ -330,15 +329,12 @@ describe('export image pixels', () => {
     const chunks = readPngChunks(bytes);
     const imageData = inflatePngImageData(chunks);
     const decodedPixels = decodeFilteredPngRgba(imageData, pixels.width, pixels.height);
-    const blob = await createPngBlobFromPixels(pixels, { compressionLevel: 9 });
 
     expect(Array.from(bytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     expect(chunks.map((chunk) => chunk.type)).toEqual(['IHDR', 'IDAT', 'IEND']);
     expect(chunks[0].data[8]).toBe(8);
     expect(chunks[0].data[9]).toBe(6);
     expect(Array.from(decodedPixels)).toEqual(Array.from(pixels.data));
-    expect(blob.type).toBe('image/png');
-    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes);
   });
 
   it('preserves all five PNG filter choices and wraps signed differences for a pixel subarray', () => {
@@ -391,6 +387,7 @@ describe('export image pixels', () => {
     expect(canvas.width).toBe(2);
     expect(canvas.height).toBe(1);
     expect(imageData).toHaveBeenCalledWith(pixels.data, 2, 1);
+    expect(imageData.mock.calls[0][0].buffer).toBe(pixels.data.buffer);
     expect(putImageData).toHaveBeenCalledWith(
       expect.objectContaining({ data: pixels.data, width: 2, height: 1 }),
       0,

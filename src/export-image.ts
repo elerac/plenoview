@@ -5,14 +5,6 @@ import {
   type PngCompressionLevel
 } from './types';
 
-export {
-  buildColormapExportPixels,
-  buildExportImagePixels,
-  type BuildColormapExportPixelsArgs,
-  type BuildExportImagePixelsArgs,
-  type ExportImagePixels
-} from './export/export-pixels';
-
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 const PNG_CHUNK_OVERHEAD = 12; // Length, type, and CRC32
 const PNG_BYTES_PER_PIXEL = 4;
@@ -22,43 +14,9 @@ const PNG_COMPRESSION_METHOD_DEFLATE = 0;
 const PNG_FILTER_METHOD_ADAPTIVE = 0;
 const PNG_INTERLACE_NONE = 0;
 
-export interface CreatePngBlobFromPixelsOptions {
-  compressionLevel?: PngCompressionLevel;
-}
-
-export function renderPixelsToCanvas(canvas: HTMLCanvasElement, pixels: ExportImagePixels): void {
-  canvas.width = pixels.width;
-  canvas.height = pixels.height;
-
-  const context = canvas.getContext('2d');
-  if (!context) {
-    throw new Error('Unable to create a 2D canvas context for export.');
-  }
-
-  context.putImageData(new ImageData(new Uint8ClampedArray(pixels.data), pixels.width, pixels.height), 0, 0);
-}
-
-export function createPngDataUrlFromPixels(pixels: ExportImagePixels): string {
-  if (typeof document === 'undefined') {
-    throw new Error('Image export previews are only available in a browser environment.');
-  }
-
-  const canvas = document.createElement('canvas');
-  renderPixelsToCanvas(canvas, pixels);
-  return canvas.toDataURL('image/png');
-}
-
-export async function createPngBlobFromPixels(
-  pixels: ExportImagePixels,
-  options: CreatePngBlobFromPixelsOptions = {}
-): Promise<Blob> {
-  const pngBytes = createPngBytesFromPixels(pixels, options);
-  return new Blob([pngBytes], { type: 'image/png' });
-}
-
 export function createPngBytesFromPixels(
   pixels: ExportImagePixels,
-  options: CreatePngBlobFromPixelsOptions = {}
+  options: { compressionLevel?: PngCompressionLevel } = {}
 ): Uint8Array<ArrayBuffer> {
   assertValidPngPixels(pixels);
 
@@ -91,15 +49,6 @@ export function createPngBytesFromPixels(
   }
 
   return pngBytes;
-}
-
-export function parsePngCompressionLevel(value: string): PngCompressionLevel | null {
-  const trimmed = value.trim();
-  if (!/^[0-9]$/.test(trimmed)) {
-    return null;
-  }
-
-  return Number(trimmed) as PngCompressionLevel;
 }
 
 function assertValidPngPixels(pixels: ExportImagePixels): void {

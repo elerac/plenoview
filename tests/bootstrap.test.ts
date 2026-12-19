@@ -149,7 +149,6 @@ const mocks = vi.hoisted(() => {
     const index = Number(id);
     return Number.isInteger(index) ? registry.assets?.[index] ?? null : null;
   });
-  const createPngBlobFromPixels = vi.fn();
   const encodePngOffMainThread = vi.fn();
   const zipFilesOffMainThread = vi.fn();
   const disposeExportWorker = vi.fn();
@@ -227,7 +226,6 @@ const mocks = vi.hoisted(() => {
     loadColormapLut,
     findColormapIdByLabel,
     getColormapAsset,
-    createPngBlobFromPixels,
     encodePngOffMainThread,
     zipFilesOffMainThread,
     disposeExportWorker,
@@ -554,10 +552,6 @@ vi.mock('../src/colormaps', () => ({
   loadColormapLut: mocks.loadColormapLut,
   mapValueToColormapRgbBytes: vi.fn(() => [0, 0, 0]),
   modulateRgbBytesHsv: vi.fn((rgb: [number, number, number]) => rgb)
-}));
-
-vi.mock('../src/export-image', () => ({
-  createPngBlobFromPixels: mocks.createPngBlobFromPixels
 }));
 
 vi.mock('../src/export/export-worker-client', () => ({
@@ -1440,7 +1434,7 @@ describe('bootstrap app lifecycle', () => {
     }
 
     vi.stubGlobal('ResizeObserver', ResizeObserverMock);
-    const createObjectURL = vi.fn(() => 'blob:colormap');
+    const createObjectURL = vi.fn<(_: Blob) => string>(() => 'blob:colormap');
     const revokeObjectURL = vi.fn();
     vi.stubGlobal('URL', {
       createObjectURL,
@@ -1468,11 +1462,11 @@ describe('bootstrap app lifecycle', () => {
       height: 2,
       data: new Uint8ClampedArray(8 * 2 * 4)
     };
-    const blob = new Blob(['png'], { type: 'image/png' });
+    const bytes = new Uint8Array([0, 0x89, 0x50, 1]).subarray(1, 3);
     mocks.coreState.colormapRegistry = registry;
     mocks.loadColormapLut.mockResolvedValue(lut);
     mocks.buildColormapExportPixels.mockReturnValue(pixels);
-    mocks.createPngBlobFromPixels.mockResolvedValue(blob);
+    mocks.encodePngOffMainThread.mockResolvedValue(bytes);
 
     const { bootstrapApp } = await import('../src/app/bootstrap');
     const app = await bootstrapApp();
@@ -1505,10 +1499,12 @@ describe('bootstrap app lifecycle', () => {
       height: 2,
       orientation: 'horizontal'
     });
-    expect(mocks.createPngBlobFromPixels).toHaveBeenCalledWith(pixels, {
+    expect(mocks.encodePngOffMainThread).toHaveBeenCalledWith(pixels, {
       compressionLevel: 4
     });
-    expect(createObjectURL).toHaveBeenCalledWith(blob);
+    const blob = createObjectURL.mock.calls[0][0];
+    expect(blob.type).toBe('image/png');
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes);
     expect(anchorClick).toHaveBeenCalledTimes(1);
     const anchor = appendSpy.mock.calls[0]?.[0] as HTMLAnchorElement | undefined;
     expect(anchor?.download).toBe('viridis.png');
@@ -1582,7 +1578,7 @@ describe('bootstrap app lifecycle', () => {
       height: 16,
       orientation: 'horizontal'
     });
-    expect(mocks.createPngBlobFromPixels).not.toHaveBeenCalled();
+    expect(mocks.encodePngOffMainThread).not.toHaveBeenCalled();
     expect(anchorClick).not.toHaveBeenCalled();
 
     app.dispose();
@@ -1656,7 +1652,7 @@ describe('bootstrap app lifecycle', () => {
     expect(pixels.data).toHaveLength(256 * 128 * 4);
     expect(mocks.renderCachePrepareActiveSession).not.toHaveBeenCalled();
     expect(mocks.rendererReadExportPixels).not.toHaveBeenCalled();
-    expect(mocks.createPngBlobFromPixels).not.toHaveBeenCalled();
+    expect(mocks.encodePngOffMainThread).not.toHaveBeenCalled();
     expect(anchorClick).not.toHaveBeenCalled();
 
     app.dispose();
@@ -1729,7 +1725,7 @@ describe('bootstrap app lifecycle', () => {
       outputWidth: 256,
       outputHeight: 128
     }));
-    expect(mocks.createPngBlobFromPixels).not.toHaveBeenCalled();
+    expect(mocks.encodePngOffMainThread).not.toHaveBeenCalled();
     expect(anchorClick).not.toHaveBeenCalled();
 
     app.dispose();
@@ -1773,7 +1769,7 @@ describe('bootstrap app lifecycle', () => {
     };
     mutableCoreState.activeSessionId = 'session-1';
     mutableCoreState.sessions = [session];
-    mocks.createPngBlobFromPixels.mockResolvedValue(new Blob([new Uint8Array([0x89, 0x50])], { type: 'image/png' }));
+    mocks.encodePngOffMainThread.mockResolvedValue(new Uint8Array([0x89, 0x50]));
 
     const { bootstrapApp } = await import('../src/app/bootstrap');
     const app = await bootstrapApp();
@@ -1826,14 +1822,16 @@ describe('bootstrap app lifecycle', () => {
     }
 
     vi.stubGlobal('ResizeObserver', ResizeObserverMock);
-    const pngBlob = new Blob([new Uint8Array([0x89, 0x50])], { type: 'image/png' });
+    const pngBytes = new Uint8Array([0x89, 0x50]);
     const clipboardWrite = vi.fn(async (items: ClipboardItem[]) => {
       expect(items).toHaveLength(1);
       const item = items[0] as unknown as {
         items: Record<string, Blob | PromiseLike<Blob>>;
       };
       expect(Object.keys(item.items)).toEqual(['image/png']);
-      await expect(Promise.resolve(item.items['image/png'])).resolves.toBe(pngBlob);
+      const blob = await item.items['image/png'];
+      expect(blob.type).toBe('image/png');
+      expect(new Uint8Array(await blob.arrayBuffer())).toEqual(pngBytes);
     });
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -1874,7 +1872,7 @@ describe('bootstrap app lifecycle', () => {
     mutableCoreState.activeSessionId = 'session-1';
     mutableCoreState.sessions = [session];
     mocks.rendererReadExportPixels.mockReturnValue(pixels);
-    mocks.createPngBlobFromPixels.mockResolvedValue(pngBlob);
+    mocks.encodePngOffMainThread.mockResolvedValue(pngBytes);
 
     const { bootstrapApp } = await import('../src/app/bootstrap');
     const app = await bootstrapApp();
@@ -1901,7 +1899,7 @@ describe('bootstrap app lifecycle', () => {
     ]>)[0]![0];
     expect(exportRequest).not.toHaveProperty('outputWidth');
     expect(exportRequest).not.toHaveProperty('outputHeight');
-    expect(mocks.createPngBlobFromPixels).toHaveBeenCalledWith(pixels);
+    expect(mocks.encodePngOffMainThread).toHaveBeenCalledWith(pixels);
     expect(clipboardWrite).toHaveBeenCalledTimes(1);
 
     const reducedPixels = {
@@ -1919,7 +1917,7 @@ describe('bootstrap app lifecycle', () => {
       outputWidth: 512,
       outputHeight: 256
     }));
-    expect(mocks.createPngBlobFromPixels).toHaveBeenLastCalledWith(reducedPixels);
+    expect(mocks.encodePngOffMainThread).toHaveBeenLastCalledWith(reducedPixels);
 
     const enlargedPixels = {
       width: 2048,
@@ -1936,7 +1934,7 @@ describe('bootstrap app lifecycle', () => {
       outputWidth: 2048,
       outputHeight: 1024
     }));
-    expect(mocks.createPngBlobFromPixels).toHaveBeenLastCalledWith(enlargedPixels);
+    expect(mocks.encodePngOffMainThread).toHaveBeenLastCalledWith(enlargedPixels);
     expect(clipboardWrite).toHaveBeenCalledTimes(3);
 
     app.dispose();
@@ -1975,7 +1973,7 @@ describe('bootstrap app lifecycle', () => {
 
     expect(clipboardWrite).not.toHaveBeenCalled();
     expect(mocks.rendererReadExportPixels).not.toHaveBeenCalled();
-    expect(mocks.createPngBlobFromPixels).not.toHaveBeenCalled();
+    expect(mocks.encodePngOffMainThread).not.toHaveBeenCalled();
     expect(mocks.coreDispatch).toHaveBeenCalledWith({
       type: 'errorSet',
       message: 'Copying PNG images to the clipboard is not supported by this browser.'
@@ -1995,7 +1993,7 @@ describe('bootstrap app lifecycle', () => {
     }
 
     vi.stubGlobal('ResizeObserver', ResizeObserverMock);
-    const pngBlob = new Blob([new Uint8Array([0x89, 0x50])], { type: 'image/png' });
+    const pngBytes = new Uint8Array([0x89, 0x50]);
     const clipboardWrite = vi.fn(async (items: ClipboardItem[]) => {
       const item = items[0] as unknown as {
         items: Record<string, Blob | PromiseLike<Blob>>;
@@ -2036,7 +2034,7 @@ describe('bootstrap app lifecycle', () => {
     };
     mutableCoreState.activeSessionId = 'session-1';
     mutableCoreState.sessions = [session];
-    mocks.createPngBlobFromPixels.mockResolvedValue(pngBlob);
+    mocks.encodePngOffMainThread.mockResolvedValue(pngBytes);
 
     const { bootstrapApp } = await import('../src/app/bootstrap');
     const app = await bootstrapApp();
@@ -2046,7 +2044,7 @@ describe('bootstrap app lifecycle', () => {
 
     await expect(callbacks.onCopyImageToClipboard()).rejects.toThrow('Clipboard denied.');
 
-    expect(mocks.createPngBlobFromPixels).toHaveBeenCalledTimes(1);
+    expect(mocks.encodePngOffMainThread).toHaveBeenCalledTimes(1);
     expect(clipboardWrite).toHaveBeenCalledTimes(1);
     expect(mocks.coreDispatch).toHaveBeenCalledWith({
       type: 'errorSet',
@@ -2130,7 +2128,7 @@ describe('bootstrap app lifecycle', () => {
       panoramaPitchDeg: -3,
       panoramaHfovDeg: 80
     });
-    mocks.createPngBlobFromPixels.mockResolvedValue(new Blob([new Uint8Array([0x89, 0x50])], { type: 'image/png' }));
+    mocks.encodePngOffMainThread.mockResolvedValue(new Uint8Array([0x89, 0x50]));
 
     const { bootstrapApp } = await import('../src/app/bootstrap');
     const app = await bootstrapApp();
@@ -2321,7 +2319,7 @@ describe('bootstrap app lifecycle', () => {
     )).rejects.toMatchObject({ name: 'AbortError' });
 
     expect(mocks.rendererReadExportPixels).not.toHaveBeenCalled();
-    expect(mocks.createPngBlobFromPixels).not.toHaveBeenCalled();
+    expect(mocks.encodePngOffMainThread).not.toHaveBeenCalled();
     expect(anchorClick).not.toHaveBeenCalled();
     expect(mocks.coreDispatch.mock.calls.filter(([intent]) => {
       return (intent as { type?: string }).type === 'errorSet';
@@ -2412,7 +2410,7 @@ describe('bootstrap app lifecycle', () => {
 
     expect(mocks.renderCachePrepareActiveSession).not.toHaveBeenCalled();
     expect(mocks.rendererReadExportPixels).not.toHaveBeenCalled();
-    expect(mocks.createPngBlobFromPixels).not.toHaveBeenCalled();
+    expect(mocks.encodePngOffMainThread).not.toHaveBeenCalled();
     expect(anchorClick).not.toHaveBeenCalled();
 
     app.dispose();
@@ -2536,7 +2534,7 @@ describe('bootstrap app lifecycle', () => {
         panY: 6
       })
     }));
-    expect(mocks.createPngBlobFromPixels).not.toHaveBeenCalled();
+    expect(mocks.encodePngOffMainThread).not.toHaveBeenCalled();
     expect(anchorClick).not.toHaveBeenCalled();
 
     app.dispose();
