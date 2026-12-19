@@ -1,16 +1,15 @@
 # Plenoview
 
-Plenoview is an OpenEXR viewer for Visual Studio Code. It opens `.exr` files in a readonly custom editor and provides the same multichannel inspection tools as the Plenoview web and desktop viewer.
+Plenoview is an OpenEXR viewer for Visual Studio Code. It opens `.exr` files in a read-only custom editor with the same multichannel inspection tools as the Plenoview web and desktop apps.
 
 ## Features
 
-- Open `.exr` files directly in VS Code with a readonly custom editor.
 - Decode OpenEXR files locally through the packaged Plenoview viewer and WebAssembly runtime.
 - Inspect RGB, alpha, depth, masks, AOVs, vector channels, spectral channels, Stokes parameters, and Mueller matrix layers.
 - Switch between image, panorama, and 3D viewer modes.
 - Adjust exposure, gamma, colormaps, value ranges, zero-center mapping, and invalid-value display.
 - Use pixel probes, metadata inspection, pixel rulers, ROI statistics, and high-zoom pixel labels.
-- Open a folder of EXR files and keep multiple decoded images in one Plenoview session.
+- Open a folder of EXR files and keep multiple decoded images open in one Plenoview editor.
 - Export PNG images, screenshot regions, batch ZIPs, and colormap gradients.
 - Split the viewer into single, vertical, or horizontal panes for comparison.
 
@@ -18,7 +17,7 @@ Plenoview is an OpenEXR viewer for Visual Studio Code. It opens `.exr` files in 
 
 Open any `.exr` file in VS Code. Plenoview is registered as a custom editor for OpenEXR files.
 
-You can also use the Command Palette:
+Open the Command Palette and type `Plenoview` to find these commands.
 
 - `Plenoview: Open EXR File`
 - `Plenoview: Open EXR Folder`
@@ -29,6 +28,7 @@ You can also use the Command Palette:
 - `Plenoview: Reload All`
 - `Plenoview: Close All`
 - `Plenoview: Show Metadata`
+- `Plenoview: Open Settings`
 - `Plenoview: Image Viewer`
 - `Plenoview: Panorama Viewer`
 - `Plenoview: 3D Viewer`
@@ -37,21 +37,19 @@ You can also use the Command Palette:
 - `Plenoview: Split Viewer Horizontally`
 - `Plenoview: Reset Viewer Panes`
 
-## Readonly Files
+## Read-only files
 
-Plenoview never writes back to source `.exr` files. Saves are derived exports such as PNG screenshots, PNG image exports, ZIP batch exports, or colormap PNGs.
+Plenoview never modifies source `.exr` files. Use the export commands to save PNG images, screenshots, ZIP archives or colormap gradients.
 
 ## Requirements
 
-- VS Code 1.120.0 or newer.
-- Desktop VS Code. Web extension support is not included in this first release.
-- A machine with WebGL2 support for rendering.
+Use desktop VS Code 1.120.0 or newer on a system with WebGL2 support. The extension does not run in VS Code for the Web.
 
 ## Privacy
 
 Local EXR files are read through VS Code workspace APIs and decoded inside the Plenoview webview. The extension does not upload local files to a server.
 
-Remote sample gallery entries may request HTTPS resources from their source hosts when selected.
+Selecting a remote gallery sample downloads it from its host over HTTPS.
 
 ## Links
 

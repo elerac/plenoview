@@ -1,30 +1,32 @@
 # Shader compilation measurements
 
-## Polarized EXR startup follow-up
+## First frame with a polarized EXR
 
-The timer-only check below missed a GPU/compositor stall. With
-`public/penvmap.exr`, JavaScript timers could keep running while the first native
-draw stopped animation frames for about nine seconds. `public/s0.exr` was not
-available in this checkout; the full-app measurements use `penvmap.exr` in
-installed Chrome, not VS Code's embedded browser.
+The [timer-only check](#ui-responsiveness-during-preparation) missed a GPU/compositor stall. With
+`public/penvmap.exr`, JavaScript timers kept running while the first native draw
+froze animation frames for about nine seconds. Full-app measurements used
+`public/penvmap.exr` because `public/s0.exr` was unavailable in this checkout.
+The tests ran in installed Chrome outside VS Code's embedded browser.
 
-The retained changes specialize polarized programs for two independent facts:
+The renderer selects a polarized shader program based on two conditions.
 
-- Whether the central sphere uses the legacy depolarizing roughplastic BSDF.
-  The other supported materials share a program that omits that unused branch.
+- Whether the central sphere uses the legacy depolarizing roughplastic BSDF. All
+  other supported materials share a program that omits that unused branch.
 - Whether a draw accumulates floating-point Stokes samples. Progressive draws
-  use the existing separate presentation shader for display processing.
-  Direct-output rendering and float-allocation fallback retain a separate program.
+  use the separate presentation shader for display processing, while
+  direct-output rendering and float-allocation fallback keep a dedicated
+  program.
 
 Programs are cached by these choices. Material parameters, sampling, transport
 equations, and screenshot sample counts remain unchanged.
 
 ### Measured results
 
-Same RTX 4060 / Chrome 152 / ANGLE D3D11 configuration as below. Three alternating
-baseline/candidate runs, each in a fresh headless browser with Chrome's shader
-disk cache disabled. Baseline includes the earlier CPU time-slicing fix. No
-other GPU tests ran during these measurements. OS/driver caches are not cleared.
+These runs used the same RTX 4060 / Chrome 152 / ANGLE D3D11 configuration
+listed below, with three alternating baseline and candidate runs in fresh
+headless browsers and Chrome's shader disk cache disabled. The baseline includes
+the earlier CPU time-slicing fix. No other GPU tests ran during measurement, and
+OS and driver caches were left untouched.
 
 | Measurement | Baseline median | Retained change median | Reduction |
 | --- | ---: | ---: | ---: |
@@ -33,31 +35,32 @@ other GPU tests ran during these measurements. OS/driver caches are not cleared.
 | Longest animation-frame gap during that preparation | 9.20 s | 5.42 s | 41.1% |
 | Seven CPU material-lighting tables | 3.74 s | 0.397 s | 89.4% |
 
-The full-app first-frame ranges were 19.03–20.37 s before and 10.45–11.05 s
-after; repaint-gap ranges were 9.12–9.52 s before and 4.98–5.50 s after. A further
-pair with instrumentation restricted to the path-tracing program measured
-19.08 → 10.39 s to the first frame and 9.32 → 4.90 s for the repaint gap.
+Full-app first-frame ranges dropped from 19.03–20.37 s to 10.45–11.05 s, and
+repaint-gap ranges dropped from 9.12–9.52 s to 4.98–5.50 s. An additional pair
+with instrumentation limited to the path-tracing program measured 19.08 → 10.39 s
+to the first frame and 9.32 → 4.90 s for the repaint gap.
 
-**The driver still pauses repainting on first use.** This is a measured reduction,
-not a guarantee of uninterrupted interaction. The benchmark uses a GPU fence
-and animation-frame timing; shader readiness and timer latency alone do not
-measure when the image becomes visible.
+**The driver still pauses repainting on first use.** These measurements show a
+reduction in stall time and do not guarantee uninterrupted interaction. The
+benchmark records a GPU fence and animation-frame timing because shader
+readiness and timer latency alone do not show when the image becomes visible.
 
 The CPU optimization reuses each Beckmann X slope across all Y quadrature nodes,
-removing repeated inverse-error-function solves. It retains the same nodes,
+eliminating repeated inverse-error-function solves while keeping the same nodes,
 summation order, and precision. All 455 table values matched the baseline
-exactly in the browser comparisons. These tables serve ordinary RGB lighting
-and legacy roughplastic; they are not part of the default polarized-conductor
+exactly in browser comparisons. These tables serve ordinary RGB lighting and
+legacy roughplastic and are excluded from the default polarized-conductor
 startup time.
 
 Two additional shader experiments (runtime microfacet-iteration bounds and
-runtime scene-sphere loop bounds) showed no speedup and were reverted. An
-intermediate material-only specialization reached 13.57 s; adding accumulation
-specialization produced the retained improvement above.
+runtime scene-sphere loop bounds) gave no speedup and were reverted. An
+intermediate material-only specialization reached 13.57 s, and adding
+accumulation specialization reduced that time to 9.77 s.
 
-### Reproduce the retained comparison
+### Reproduce the first-frame comparison
 
-Capture the baseline before changing shader sources, then the candidate after.
+Capture the baseline before editing the shaders and the candidate afterward.
+The full-app benchmark requires a local copy of `public/penvmap.exr`.
 The shader benchmark snapshots assembled source and its hash. The full-app
 benchmark snapshots the CPU module and can disable both shader specializations
 for a baseline while retaining the same renderer, scene, and framebuffer setup.
@@ -79,29 +82,29 @@ node scripts/benchmark-panorama-preparation.mjs run output/app-comparison.json 3
 
 ## UI responsiveness during preparation
 
-The "Preparing panorama" stage also builds rough-plastic lighting tables. CPU
-profiling of ordinary RGB environment lighting in Chrome on September 15, 2026
-found a 3.84-second event-loop pause in this calculation, even though shader
-completion was already polled asynchronously. Most CPU time was in the
-visible-normal integration's error functions; no instrumented WebGL call took
-more than 10 ms in that run.
+The "Preparing panorama" stage also builds rough-plastic lighting tables. On
+September 15, 2026, CPU profiling of ordinary RGB environment lighting in Chrome
+recorded a 3.84-second event-loop pause during this calculation while shader
+completion was already polled asynchronously. Error functions in the
+visible-normal integration accounted for most of the CPU time, and no
+instrumented WebGL call exceeded 10 ms in that run.
 
-The material cache now advances the same angular integrals in approximately
-6 ms slices, yielding between integrals. Live rendering prepares these tables
-alongside shader compilation and keeps the preparation indicator active until
-both finish. Leaving panorama pauses material preparation; cached work resumes
-on return. Screenshot preparation also yields and checks cancellation between
-slices. The quadrature orders, table resolution, equations, and output are
-unchanged.
+The material cache now advances those angular integrals in roughly 6 ms slices,
+yielding between integrals. Live rendering prepares these tables alongside
+shader compilation and keeps the preparation indicator visible until both
+complete. Leaving panorama mode pauses material preparation, and cached progress
+resumes on return. Screenshot preparation also yields and checks cancellation
+between slices. Quadrature orders, table resolution, equations, and outputs
+remain unchanged.
 
 Repeating the cold-browser diagnostic after this change recorded no event-loop
 gaps over 100 ms during the 30-second observation window, and panorama reached
-the ready state. This removes the measured CPU stall; it does not reduce the
-driver compilation times below. The panorama browser regression now records
-event-loop delays throughout preparation and rejects pauses of one second or
-more, in addition to checking controls and rendering.
+the ready state. This fix removes the measured CPU stall while leaving the
+driver compilation times below unchanged. The panorama browser regression test
+now tracks event-loop delays throughout preparation and fails on pauses of one
+second or longer, alongside checking controls and rendering.
 
-## Kept change
+## Separate shaders for RGB and polarized lighting
 
 Path tracing now compiles separate polarized and ordinary RGB programs on demand.
 The environment's polarization mode becomes a compile-time constant, allowing
@@ -136,34 +139,35 @@ Combined measurements in seconds:
 
 The ranges do not overlap. Shader submission itself remained below 1 ms.
 
-The first draw matters: on this driver, link completion does not include all
+On this driver, link completion does not include all
 native compilation for the floating-point framebuffer. Measuring only cached
 link readiness produced misleadingly small values around 25 ms, while a
 synchronous first-draw readback still took approximately 12 seconds.
 
 This benchmark isolates shader startup using the same 2×2 framebuffer with four
-RGBA32F attachments for every variant. It performs a minimal draw, with no scene
-work, followed by readback. It excludes browser startup, EXR decoding, texture
-allocation/upload, and actual path-tracing throughput. Ordinary RGB rendering
-normally uses one accumulation attachment; its four-attachment result above is
-the controlled comparison, not a full application startup measurement. Browser
-cache behavior and other GPUs/drivers can produce different timings; the test
-does not clear OS or driver caches.
+RGBA32F attachments across all variants. It runs a minimal draw with no scene
+work, followed by readback, and excludes browser startup, EXR decoding, texture
+allocation and upload, and path-tracing throughput. Ordinary RGB rendering
+normally uses one accumulation attachment, so the four-attachment figure above
+serves only as a controlled comparison for shader compilation and does not
+measure full application startup. Other GPUs, drivers, and browser cache states
+can produce different timings, and the test leaves OS and driver caches intact.
 
 ### Discarded experiments
 
 - Explicit sparse Stokes matrix rotations and a rank-one plastic transmission
-  product: three paired runs gave only about 1.9% combined improvement, with
+  product yielded about 1.9% combined improvement across three paired runs with
   overlapping ranges. Reverted.
-- Compile-time Beckmann distribution: the first controlled trial was 23.39 s
-  versus 23.40 s for the baseline. No clear improvement; reverted.
+- Compile-time Beckmann distribution measured 23.39 s against 23.40 s for the
+  baseline in the first controlled trial. With no clear improvement, it was
+  reverted.
 
-## Reproduce
+## Reproduce the shader comparison
 
 The benchmark uses production shader assembly and the production asynchronous
 compilation helper. Snapshot sources before and after editing so the comparison
 cannot accidentally measure the same shader twice. The optional snapshot flag
-selects the production variant; omitting it retains the dynamic diagnostic form.
+selects the production variant. Omit it for the dynamic diagnostic version.
 
 ```powershell
 node scripts/benchmark-shader-compilation.mjs snapshot output/baseline.json

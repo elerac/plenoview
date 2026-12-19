@@ -1,18 +1,20 @@
 # Panorama GPU checks
 
-The renderer compiles separate ordinary-panorama and path-tracing programs on first use, with separate cached path-tracing variants
-for polarized and ordinary RGB environments. `KHR_parallel_shader_compile` keeps the
-render loop polling without synchronously querying link status. A small status
-message stays visible while a requested program is preparing. Screenshot exports
-await readiness and then restore their source and palette before readback.
+The renderer compiles dedicated ordinary-panorama and path-tracing programs on
+first use, caching separate path-tracing variants for polarized and ordinary RGB
+environments. `KHR_parallel_shader_compile` lets the render loop poll readiness
+without synchronous link-status queries, while a small status message stays
+visible during compilation. Screenshot exports wait for program readiness and
+restore their source and palette before readback.
 
-Lighting samples a cached RGBA32F texture of the selected channels' linear values.
-Exposure, gamma, palettes, and warning overlays are applied later. The cache uses
-a 128 MiB LRU budget, including mip levels; one larger active image can exceed the
-budget. Session/layer disposal frees its entries. Float rendering requires
-`EXT_color_buffer_float`; mip filtering additionally requires
-`OES_texture_float_linear`. Without parallel compilation support, the smaller
-programs use a synchronous readiness check.
+Lighting samples a cached RGBA32F texture containing linear values for the
+selected channels, and exposure, gamma, palettes, and warning overlays apply
+afterward. The cache enforces a 128 MiB LRU budget that includes mip levels,
+although a single large active image can exceed that limit. Disposing a session
+or layer frees its cache entries. Float rendering requires
+`EXT_color_buffer_float`, and mip filtering also requires
+`OES_texture_float_linear`. When parallel compilation is unavailable, the
+smaller programs fall back to a synchronous readiness check.
 
 ## Real GPU correctness
 
@@ -39,18 +41,20 @@ $env:PLAYWRIGHT_GPU = 'hardware'
 npx playwright test e2e/panorama-programs.spec.ts --workers=1
 ```
 
-The test verifies both modes, exposure controls, compilation readiness,
-context health, and WebGL errors, and attaches the backend name and screenshots.
-Use `Remove-Item Env:PLAYWRIGHT_GPU` to return to the default software backend.
-The build and test npm scripts work in Windows shells.
+The test verifies both modes, exposure controls, compilation readiness, and
+context health, checks for WebGL errors, and attaches the backend name and
+screenshots. Run `Remove-Item Env:PLAYWRIGHT_GPU` to return to the default
+software backend. Run
+`Remove-Item Env:PLAYWRIGHT_PREBUILT` to resume automatic builds.
 
 ## Local validation, September 2026
 
-On NVIDIA RTX 4060 / Chrome ANGLE D3D11, the first split-program timing run linked
-ordinary panorama in 1.7 s, the HDR bake in 1.3 s, and path tracing in
-1.0 s. Submitting each program took less than 1 ms and compilation was polled
-asynchronously. The previous combined shader took about 38 s after preliminary
-loop simplification. These are local measurements, not portable performance
-thresholds. The real-GPU pixel harness also caught a NaN surviving floating-point
-conditional sanitization on this backend; selecting finite IEEE-754 integer bits
-before converting back to float fixes it and prevents poisoned HDR mip levels.
+On NVIDIA RTX 4060 with Chrome ANGLE D3D11, the first split-program timing run
+linked ordinary panorama in 1.7 s, the HDR bake in 1.3 s, and path tracing in
+1.0 s. Submitting each program took under 1 ms, and compilation was polled
+asynchronously. After preliminary loop simplification, the previous combined
+shader still took about 38 s. These figures are local measurements and should
+not be treated as portable performance thresholds. On this backend, the real-GPU
+pixel harness also caught a NaN that bypassed floating-point conditional
+sanitization. Selecting finite IEEE-754 integer bits before converting back to
+float fixes the bug and prevents NaNs in HDR mip levels.
