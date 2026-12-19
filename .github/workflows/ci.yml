@@ -52,6 +52,9 @@ jobs:
       - name: Run unit tests with coverage
         run: npm run test:coverage
 
+      - name: Check startup bundles for the full and embedded viewers
+        run: npm run bench:bundle
+
       - name: Build E2E static site
         run: npm run build:e2e
 
