@@ -1,4 +1,5 @@
 import { bootstrapApp } from './app/bootstrap';
+import { preloadColormaps } from './colormap-assets';
 import { bufferStartupFileDrops } from './ui/file-drop-input';
 import { parseViewerBootstrapParams } from './embed/embed-params';
 import {
@@ -8,6 +9,7 @@ import {
 } from './embed/embed-runtime';
 
 const params = parseViewerBootstrapParams(window.location);
+const finishPreloading = preloadColormaps(import.meta.env.DEFAULT_COLORMAP_FILE);
 const stopBufferingDrops = params.uiMode === 'full' && import.meta.env.MODE !== 'desktop' && import.meta.env.MODE !== 'vscode'
   ? bufferStartupFileDrops()
   : null;
@@ -41,6 +43,7 @@ void viewer.then((app) => {
   }
   console.error('Failed to load the viewer.', error);
 }).finally(() => {
+  finishPreloading();
   stopBufferingDrops?.();
   document.getElementById('app')?.removeAttribute('aria-busy');
 });

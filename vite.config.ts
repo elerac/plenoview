@@ -37,19 +37,9 @@ export default defineConfig(({ mode }) => {
 
   return {
     base,
-    plugins: [{
-      name: 'preload-viewer-colormaps',
-      transformIndexHtml(_html, context) {
-        if (context.filename !== appHtml) return;
-        // Both requests normally wait for WebGL setup, then for each other.
-        // Keep the manifest authoritative when the first palette changes.
-        return ['manifest.json', colormaps[0].file].map(file => ({
-          tag: 'link',
-          attrs: { rel: 'preload', as: 'fetch', crossorigin: 'anonymous', href: `${base}colormaps/${file}` },
-          injectTo: 'head-prepend' as const
-        }));
-      }
-    }],
+    define: {
+      'import.meta.env.DEFAULT_COLORMAP_FILE': JSON.stringify(colormaps[0].file)
+    },
     publicDir: appOnlyBuild ? false : 'public',
     // Keep blob workers for packaged WebViews (VS Code only permits blob:).
     // Browsers can fetch and cache each worker on first use.

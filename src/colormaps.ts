@@ -1,3 +1,4 @@
+import { COLORMAP_MANIFEST_PATH, fetchColormapAsset } from './colormap-assets';
 import type { DisplayLuminanceRange } from './types';
 
 export interface ColormapAsset {
@@ -56,14 +57,13 @@ export const DEFAULT_COLORMAP_ID = createColormapId(0);
 export const DEFAULT_COLORMAP_EXPOSURE_EV = 0;
 export const DEFAULT_COLORMAP_GAMMA = 1;
 
-const COLORMAP_MANIFEST_PATH = 'colormaps/manifest.json';
 const COLORMAP_GAMMA_MIN = 0.2;
 const COLORMAP_GAMMA_MAX = 5;
 const NPY_MAGIC = [0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59];
 const cache = new Map<string, Promise<ColormapLut>>();
 
 export async function loadColormapRegistry(signal?: AbortSignal): Promise<ColormapRegistry> {
-  const response = await fetch(resolvePublicAssetUrl(COLORMAP_MANIFEST_PATH), { signal });
+  const response = await fetchColormapAsset(COLORMAP_MANIFEST_PATH, signal);
   if (!response.ok) {
     throw new Error(`Failed to load ${COLORMAP_MANIFEST_PATH} (${response.status})`);
   }
@@ -132,7 +132,7 @@ export async function loadColormapLut(
   const cacheKey = `${id}:${asset.file}`;
   let promise = cache.get(cacheKey);
   if (!promise) {
-    promise = fetch(resolvePublicAssetUrl(asset.file), { signal })
+    promise = fetchColormapAsset(asset.file, signal)
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(`Failed to load ${asset.file} (${response.status})`);
@@ -313,11 +313,6 @@ export function modulateRgbBytesHsv(
   return mode === 'saturation'
     ? hsvToRgbBytes(h, s * clampedScale, v)
     : hsvToRgbBytes(h, s, v * clampedScale);
-}
-
-function resolvePublicAssetUrl(file: string): string {
-  const base = import.meta.env.BASE_URL ?? '/';
-  return `${base.endsWith('/') ? base : `${base}/`}${file}`;
 }
 
 function createColormapId(index: number): string {
