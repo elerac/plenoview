@@ -38,10 +38,17 @@ interface SpectralYAxisRange {
   max: number;
 }
 
+interface SpectralChart {
+  svg: SVGSVGElement;
+  width: number;
+  matches(readout: SpectralPlotReadoutModel, width: number): boolean;
+  update(readout: SpectralPlotReadoutModel): void;
+}
+
 export class SpectralPlotPanel implements Disposable {
   private readonly resizeObserver: ResizeObserver | null;
   private latestReadout: SpectralPlotReadoutModel | null = null;
-  private renderedWidth: number | null = null;
+  private chart: SpectralChart | null = null;
   private pendingMeasureFrame: number | null = null;
 
   constructor(private readonly elements: SpectralPlotPanelElements) {
@@ -55,12 +62,14 @@ export class SpectralPlotPanel implements Disposable {
 
   setReadout(readout: SpectralPlotReadoutModel): void {
     this.latestReadout = readout;
-    this.renderReadout(true);
+    this.renderReadout();
   }
 
   dispose(): void {
     this.cancelPendingMeasuredRender();
     this.resizeObserver?.disconnect();
+    this.chart = null;
+    this.latestReadout = null;
   }
 
   private handleResize(): void {
@@ -70,14 +79,14 @@ export class SpectralPlotPanel implements Disposable {
     }
 
     const width = measureSpectralPlotWidth(this.elements.spectralPlot);
-    if (this.renderedWidth !== null && Math.abs(width - this.renderedWidth) < SPECTRAL_RESIZE_EPSILON) {
+    if (this.chart && Math.abs(width - this.chart.width) < SPECTRAL_RESIZE_EPSILON) {
       return;
     }
 
-    this.renderReadout(false);
+    this.renderReadout();
   }
 
-  private renderReadout(force: boolean): void {
+  private renderReadout(): void {
     const readout = this.latestReadout;
     if (!readout) {
       return;
@@ -85,20 +94,11 @@ export class SpectralPlotPanel implements Disposable {
 
     this.elements.spectralPanel.classList.toggle('hidden', !readout.visible);
 
-    if (!readout.visible) {
+    if (!readout.visible || readout.channels.length === 0) {
       this.elements.spectralEmptyState.classList.remove('hidden');
       this.elements.spectralPlot.classList.add('hidden');
       this.elements.spectralPlot.replaceChildren();
-      this.renderedWidth = null;
-      this.cancelPendingMeasuredRender();
-      return;
-    }
-
-    if (readout.channels.length === 0) {
-      this.elements.spectralEmptyState.classList.remove('hidden');
-      this.elements.spectralPlot.classList.add('hidden');
-      this.elements.spectralPlot.replaceChildren();
-      this.renderedWidth = null;
+      this.chart = null;
       this.cancelPendingMeasuredRender();
       return;
     }
@@ -114,12 +114,14 @@ export class SpectralPlotPanel implements Disposable {
 
     this.elements.spectralPlot.classList.remove('hidden');
     const width = measureSpectralPlotWidth(this.elements.spectralPlot);
-    if (!force && this.renderedWidth !== null && Math.abs(width - this.renderedWidth) < SPECTRAL_RESIZE_EPSILON) {
+    if (this.chart?.matches(readout, width)) {
+      this.chart.update(readout);
       return;
     }
 
-    this.elements.spectralPlot.replaceChildren(renderSpectralChart(readout, width));
-    this.renderedWidth = width;
+    this.chart = createSpectralChart(readout, width);
+    this.chart.update(readout);
+    this.elements.spectralPlot.replaceChildren(this.chart.svg);
     this.scheduleMeasuredRender();
   }
 
@@ -171,23 +173,13 @@ function measureSpectralPlotWidth(element: HTMLElement): number {
   return SPECTRAL_CHART_DEFAULT_WIDTH;
 }
 
-function renderSpectralChart(readout: SpectralPlotReadoutModel, measuredWidth: number): SVGSVGElement {
+function createSpectralChart(readout: SpectralPlotReadoutModel, width: number): SpectralChart {
   const points = readout.points;
-  const domainChannels = readout.channels.length > 0 ? readout.channels : readout.points;
-  const width = measuredWidth;
   const height = width * SPECTRAL_CHART_ASPECT_RATIO;
   const margin: PlotMargins = { top: 14, right: 14, bottom: 30, left: 42 };
   const plotWidth = Math.max(1, width - margin.left - margin.right);
   const plotHeight = Math.max(1, height - margin.top - margin.bottom);
-  const wavelengths = domainChannels.map((channel) => channel.wavelength);
-  const intensities = points.map((point) => point.intensity);
-  const xMin = Math.min(...wavelengths);
-  const xMax = Math.max(...wavelengths);
-  const yRange = resolveSpectralYRange(intensities, readout.yAxis);
-  const yMin = yRange.min;
-  const yMax = yRange.max;
-  const ySpan = Math.max(Number.EPSILON, yMax - yMin);
-  const yBaseline = clamp(0, yMin, yMax);
+  const { min: xMin, max: xMax } = getWavelengthRange(readout.channels);
   const xScale = (wavelength: number): number => {
     const range = xMax - xMin;
     if (range <= 0) {
@@ -195,10 +187,7 @@ function renderSpectralChart(readout: SpectralPlotReadoutModel, measuredWidth: n
     }
     return margin.left + ((wavelength - xMin) / range) * plotWidth;
   };
-  const yScale = (intensity: number): number =>
-    margin.top + plotHeight - ((clamp(intensity, yMin, yMax) - yMin) / ySpan) * plotHeight;
   const xTicks = makeWavelengthTicks(xMin, xMax, 6, xScale);
-  const yTicks = makeTicks(yMin, yMax, 4);
 
   const svg = createSvgElement('svg');
   setSvgAttributes(svg, {
@@ -206,10 +195,7 @@ function renderSpectralChart(readout: SpectralPlotReadoutModel, measuredWidth: n
     width: formatSvgNumber(width),
     height: formatSvgNumber(height),
     viewBox: `0 0 ${formatSvgNumber(width)} ${formatSvgNumber(height)}`,
-    role: 'img',
-    'aria-label': readout.pixel
-      ? `Spectral intensity plot at ${readout.mode.toLowerCase()} pixel`
-      : 'Spectral intensity plot waiting for pixel'
+    role: 'img'
   });
 
   const defs = createSvgElement('defs');
@@ -269,35 +255,44 @@ function renderSpectralChart(readout: SpectralPlotReadoutModel, measuredWidth: n
   });
   svg.append(plotArea);
 
-  for (const tick of yTicks) {
-    const line = createSvgElement('line');
-    setSvgAttributes(line, {
-      x1: margin.left,
-      x2: margin.left + plotWidth,
-      y1: yScale(tick),
-      y2: yScale(tick),
-      stroke: 'rgba(255, 255, 255, 0.10)',
-      'stroke-dasharray': '3 5'
-    });
-    svg.append(line);
-    svg.append(createText(formatSpectralYAxisTick(tick), margin.left - 8, yScale(tick) + 4, {
-      className: 'spectral-tick-label spectral-tick-label--y',
-      anchor: 'end'
-    }));
-  }
+  const yGrid = createSvgElement('g');
+  svg.append(yGrid);
+  let lastRange: SpectralYAxisRange | null = null;
 
-  if (yMin < 0 && yMax > 0) {
-    const zeroLine = createSvgElement('line');
-    setSvgAttributes(zeroLine, {
-      class: 'spectral-zero-line',
-      x1: margin.left,
-      x2: margin.left + plotWidth,
-      y1: yScale(0),
-      y2: yScale(0),
-      stroke: 'rgba(248, 250, 252, 0.42)',
-      'stroke-width': 1
-    });
-    svg.append(zeroLine);
+  function updateGrid(yMin: number, yMax: number, yScale: (intensity: number) => number): void {
+    if (lastRange?.min === yMin && lastRange.max === yMax) return;
+    lastRange = { min: yMin, max: yMax };
+    yGrid.replaceChildren();
+    for (const tick of makeTicks(yMin, yMax, 4)) {
+      const line = createSvgElement('line');
+      setSvgAttributes(line, {
+        x1: margin.left,
+        x2: margin.left + plotWidth,
+        y1: yScale(tick),
+        y2: yScale(tick),
+        stroke: 'rgba(255, 255, 255, 0.10)',
+        'stroke-dasharray': '3 5'
+      });
+      yGrid.append(line);
+      yGrid.append(createText(formatSpectralYAxisTick(tick), margin.left - 8, yScale(tick) + 4, {
+        className: 'spectral-tick-label spectral-tick-label--y',
+        anchor: 'end'
+      }));
+    }
+
+    if (yMin < 0 && yMax > 0) {
+      const zeroLine = createSvgElement('line');
+      setSvgAttributes(zeroLine, {
+        class: 'spectral-zero-line',
+        x1: margin.left,
+        x2: margin.left + plotWidth,
+        y1: yScale(0),
+        y2: yScale(0),
+        stroke: 'rgba(248, 250, 252, 0.42)',
+        'stroke-width': 1
+      });
+      yGrid.append(zeroLine);
+    }
   }
 
   for (const tick of xTicks) {
@@ -319,10 +314,9 @@ function renderSpectralChart(readout: SpectralPlotReadoutModel, measuredWidth: n
     }
   }
 
-  if (points.length > 0) {
-    const areaPath = createSvgElement('path');
+  const areaPath = points.length ? createSvgElement('path') : null;
+  if (areaPath) {
     setSvgAttributes(areaPath, {
-      d: buildAreaPath(points, xScale, yScale, yBaseline),
       fill: 'url(#spectral-area-fill)',
       opacity: 0.78,
       'clip-path': 'url(#spectral-plot-clip)'
@@ -330,47 +324,42 @@ function renderSpectralChart(readout: SpectralPlotReadoutModel, measuredWidth: n
     svg.append(areaPath);
   }
 
-  for (let index = 0; index < points.length - 1; index += 1) {
-    const point = points[index];
-    const next = points[index + 1];
-    if (!point || !next) {
-      continue;
+  const segments: SVGLineElement[] = [];
+  const markers = points.map((point, index) => {
+    const x = xScale(point.wavelength);
+    if (index > 0) {
+      const line = createSvgElement('line');
+      setSvgAttributes(line, {
+        class: 'spectral-line-segment',
+        x1: xScale(points[index - 1].wavelength),
+        x2: x,
+        stroke: 'rgba(248, 250, 252, 0.94)',
+        'stroke-width': 2,
+        'stroke-linecap': 'round'
+      });
+      segments.push(line);
+      svg.append(line);
     }
 
-    const line = createSvgElement('line');
-    setSvgAttributes(line, {
-      class: 'spectral-line-segment',
-      x1: xScale(point.wavelength),
-      y1: yScale(point.intensity),
-      x2: xScale(next.wavelength),
-      y2: yScale(next.intensity),
-      stroke: 'rgba(248, 250, 252, 0.94)',
-      'stroke-width': 2,
-      'stroke-linecap': 'round'
-    });
-    svg.append(line);
-  }
-
-  for (const point of points) {
     const circle = createSvgElement('circle');
     const visible = wavelengthToRgb(point.wavelength).visible;
     setSvgAttributes(circle, {
       class: 'spectral-point',
-      cx: xScale(point.wavelength),
-      cy: yScale(point.intensity),
+      cx: x,
       r: 2.6,
       fill: 'rgb(9, 13, 20)',
       stroke: wavelengthColor(point.wavelength, visible ? 1 : 0.35),
       'stroke-width': 1.2,
       'data-channel': point.channelName,
-      'data-wavelength': String(point.wavelength),
-      'data-intensity': String(point.intensity)
+      'data-wavelength': String(point.wavelength)
     });
     const title = createSvgElement('title');
-    title.textContent = `${formatNumber(point.wavelength, 0)} nm - ${formatNumber(point.intensity, 3)}`;
+    const label = document.createTextNode('');
+    title.append(label);
     circle.append(title);
-    svg.append(circle);
-  }
+    return { x, circle, label, wavelength: point.wavelength, channelName: point.channelName };
+  });
+  for (const marker of markers) svg.append(marker.circle);
 
   const xAxis = createSvgElement('line');
   setSvgAttributes(xAxis, {
@@ -392,27 +381,52 @@ function renderSpectralChart(readout: SpectralPlotReadoutModel, measuredWidth: n
   });
   svg.append(yAxis);
 
-  return svg;
+  return {
+    svg,
+    width,
+    matches(next, measuredWidth) {
+      if (measuredWidth !== width || markers.length !== next.points.length) return false;
+      const { min, max } = getWavelengthRange(next.channels);
+      return min === xMin && max === xMax && markers.every((marker, i) =>
+        marker.wavelength === next.points[i].wavelength && marker.channelName === next.points[i].channelName
+      );
+    },
+    update(next) {
+      svg.setAttribute('aria-label', next.pixel
+        ? `Spectral intensity plot at ${next.mode.toLowerCase()} pixel`
+        : 'Spectral intensity plot waiting for pixel');
+      const { min, max } = resolveSpectralYRange(next.points, next.yAxis);
+      const span = Math.max(Number.EPSILON, max - min);
+      const yScale = (value: number) =>
+        margin.top + plotHeight - ((clamp(value, min, max) - min) / span) * plotHeight;
+
+      updateGrid(min, max, yScale);
+      if (!areaPath) return;
+      const baseline = yScale(0);
+      let path = `M ${markers[0].x} ${baseline}`;
+      for (const [i, marker] of markers.entries()) {
+        const intensity = next.points[i].intensity;
+        const y = String(yScale(intensity));
+        marker.circle.setAttribute('cy', y);
+        marker.circle.setAttribute('data-intensity', String(intensity));
+        marker.label.data = `${formatNumber(marker.wavelength, 0)} nm - ${formatNumber(intensity, 3)}`;
+        segments[i - 1]?.setAttribute('y2', y);
+        segments[i]?.setAttribute('y1', y);
+        path += ` L ${marker.x} ${y}`;
+      }
+      areaPath.setAttribute('d', `${path} L ${markers[markers.length - 1].x} ${baseline} Z`);
+    }
+  };
 }
 
-function buildAreaPath(
-  points: SpectralPlotReadoutModel['points'],
-  xScale: (wavelength: number) => number,
-  yScale: (intensity: number) => number,
-  baseline: number
-): string {
-  const first = points[0];
-  const last = points[points.length - 1];
-  if (!first || !last) {
-    return '';
+function getWavelengthRange(channels: SpectralPlotReadoutModel['channels']): { min: number; max: number } {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const channel of channels) {
+    min = Math.min(min, channel.wavelength);
+    max = Math.max(max, channel.wavelength);
   }
-
-  return [
-    `M ${xScale(first.wavelength)} ${yScale(baseline)}`,
-    ...points.map((point) => `L ${xScale(point.wavelength)} ${yScale(point.intensity)}`),
-    `L ${xScale(last.wavelength)} ${yScale(baseline)}`,
-    'Z'
-  ].join(' ');
+  return { min, max };
 }
 
 function createText(
@@ -454,20 +468,23 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function resolveSpectralYRange(
-  intensities: readonly number[],
+  points: SpectralPlotReadoutModel['points'],
   yAxis: SpectralPlotReadoutModel['yAxis']
 ): SpectralYAxisRange {
   if (yAxis && Number.isFinite(yAxis.range.min) && Number.isFinite(yAxis.range.max)) {
     return normalizeSpectralYRange(yAxis.range.min, yAxis.range.max);
   }
 
-  const finiteIntensities = intensities.filter(Number.isFinite);
-  if (finiteIntensities.length === 0) {
+  let minIntensity = Infinity;
+  let maxIntensity = -Infinity;
+  for (const { intensity } of points) {
+    if (!Number.isFinite(intensity)) continue;
+    minIntensity = Math.min(minIntensity, intensity);
+    maxIntensity = Math.max(maxIntensity, intensity);
+  }
+  if (minIntensity === Infinity) {
     return { min: 0, max: 1 };
   }
-
-  const minIntensity = Math.min(...finiteIntensities);
-  const maxIntensity = Math.max(...finiteIntensities);
   const yMin = minIntensity < 0 ? minIntensity : 0;
   return normalizeSpectralYRange(yMin, maxIntensity);
 }

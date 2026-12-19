@@ -485,6 +485,46 @@ describe('spectral inspector', () => {
     expect(spectralPanel.classList.contains('hidden')).toBe(true);
   });
 
+  it('reuses plot nodes on hover and refreshes the curve, scale, labels and channel identity', async () => {
+    installUiFixture();
+    const ui = new ViewerUi(createUiCallbacks());
+    const channels = [400, 500].map((wavelength) => ({
+      wavelength, channelName: `${wavelength}nm`, seriesKey: '', seriesLabel: ''
+    }));
+    const sample = {
+      visible: true,
+      mode: 'Hover' as const,
+      pixel: { x: 0, y: 0 },
+      imageSize: { width: 10, height: 10 },
+      channels,
+      points: channels.map((channel, i) => ({ ...channel, intensity: i + 1 })),
+      yAxis: null
+    };
+    ui.setSpectralReadout(sample);
+    await vi.dynamicImportSettled();
+    const plot = document.getElementById('spectral-plot')!;
+    const curve = plot.querySelector('path')!;
+    const first = plot.querySelector('circle')!;
+    const gradient = plot.querySelector('linearGradient')!;
+    const path = curve.getAttribute('d');
+    const points = [{ ...sample.points[0], intensity: -2 }, sample.points[1]];
+    ui.setSpectralReadout({ ...sample, mode: 'Locked', points });
+    expect(plot.querySelector('circle')).toBe(first);
+    expect(plot.querySelector('linearGradient')).toBe(gradient);
+    expect(first.getAttribute('data-intensity')).toBe('-2');
+    expect(first.querySelector('title')?.textContent).toContain('-2');
+    expect(plot.querySelector('.spectral-zero-line')).not.toBeNull();
+    expect(plot.querySelector('.spectral-line-segment')?.getAttribute('y1')).toBe(first.getAttribute('cy'));
+    expect(curve.getAttribute('d')).not.toBe(path);
+    expect(plot.querySelector('svg')?.getAttribute('aria-label')).toContain('locked');
+
+    const other = { ...sample.points[0], channelName: 'other.400nm' };
+    ui.setSpectralReadout({ ...sample, channels: [other, channels[1]], points: [other, points[1]] });
+    expect(plot.querySelector('circle')?.getAttribute('data-channel')).toBe('other.400nm');
+    expect(plot.querySelector('.spectral-zero-line')).toBeNull();
+    ui.dispose();
+  });
+
   it('renders spectral chart in measured CSS pixels and rerenders after plot resize', async () => {
     installUiFixture();
 
