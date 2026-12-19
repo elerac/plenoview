@@ -7,6 +7,8 @@ export async function gotoViewerApp(page: Page): Promise<void> {
 
 export async function expectViewerAppReady(page: Page): Promise<void> {
   await expect(page.locator('#gl-canvas')).toBeVisible();
+  // The static shell already contains a canvas while its UI chunk is downloading.
+  await expect(page.locator('#app')).not.toHaveAttribute('aria-busy', 'true', { timeout: 30000 });
   if (await waitForE2EHook(page, 'waitForAppReady')) {
     return;
   }

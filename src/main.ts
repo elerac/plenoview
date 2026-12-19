@@ -32,4 +32,6 @@ void bootstrapApp({
     banner.classList.remove('hidden');
   }
   console.error('Failed to load the viewer.', error);
+}).finally(() => {
+  document.getElementById('app')?.removeAttribute('aria-busy');
 });

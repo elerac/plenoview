@@ -660,8 +660,10 @@ test('anchors the default checkerboard before the app runtime starts', async ({ 
 test('keeps left panel startup geometry stable while the app runtime starts', async ({ page }) => {
   const releaseRuntime = await gotoViewerAppWithDelayedRuntime(page);
   const beforeRuntime = await readLeftPanelStartupGeometry(page);
+  await expect(page.locator('#app')).toHaveAttribute('aria-busy', 'true');
 
   await releaseRuntime();
+  await expect(page.locator('#app')).not.toHaveAttribute('aria-busy', 'true');
 
   const afterRuntime = await readLeftPanelStartupGeometry(page);
 
