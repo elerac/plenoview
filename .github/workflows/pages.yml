@@ -22,7 +22,8 @@ concurrency:
 jobs:
   build:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
+    # Match the CI browser runner for Playwright's thumbnail capture.
+    runs-on: ubuntu-24.04
     env:
       GITHUB_PAGES: 'true'
       PLAYWRIGHT_APP_PATH: /plenoview/app/

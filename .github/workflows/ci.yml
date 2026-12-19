@@ -29,7 +29,8 @@ jobs:
         run: git diff --exit-code -- src/vendor/tinyexr_wasm.js src/vendor/tinyexr_wasm.wasm
 
   verify:
-    runs-on: ubuntu-latest
+    # Playwright 1.58.2 cannot install Chromium on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v6
