@@ -1,23 +1,14 @@
 import { computeFitView } from '../interaction/image-geometry';
-import { DEFAULT_PATH_TRACING_MAX_SAMPLES, normalizePathTracingMaxSamples } from '../path-tracing-settings';
-import { DEFAULT_DISPLAY_GAMMA } from '../color';
-import {
-  cloneEnvironmentSphereMaterial,
-  createDefaultEnvironmentSphereMaterial
-} from '../environment-sphere-material';
-import {
-  DEFAULT_DEPTH_POINT_SIZE_PX,
-  DEFAULT_DEPTH_TARGET,
-  DEFAULT_DEPTH_ZOOM,
-  resolveDepthChannelForLayer
-} from '../depth';
-import { DEFAULT_PANORAMA_HFOV_DEG } from '../interaction/panorama-geometry';
+import { normalizePathTracingMaxSamples } from '../path-tracing-settings';
+import { cloneEnvironmentSphereMaterial } from '../environment-sphere-material';
+import { resolveDepthChannelForLayer } from '../depth';
 import { cloneDisplayLuminanceRange } from '../colormap-range';
 import {
   cloneDisplaySelection,
   sameDisplaySelection,
   type DisplaySelection
 } from '../display-model';
+import type { DisplaySelectionAvailabilityConfig } from '../display-selection';
 import { resolveDisplayImageSize } from '../display-size';
 import { clampImageRoiToBounds } from '../roi';
 import {
@@ -25,11 +16,7 @@ import {
   cloneViewerSessionState,
   normalizeSessionDisplayName
 } from '../session-state';
-import {
-  DEFAULT_STOKES_AOLP_DEGREE_MODULATION_MODE,
-  createDefaultStokesDegreeModulation,
-  type StokesParameterVisibilitySettings
-} from '../stokes';
+import type { StokesParameterVisibilitySettings } from '../stokes';
 import type { ChannelRecognitionSettings } from '../channel-recognition-settings';
 import type { ChannelRecognitionNameRules } from '../channel-recognition-name-rules';
 import type {
@@ -41,9 +28,9 @@ import type {
   ViewerSessionState,
   ViewportInfo
 } from '../types';
-import { buildViewerStateForLayer } from '../viewer-store';
+import { buildViewerStateForLayer, createInitialState } from '../viewer-store';
 
-export interface BuildLoadedSessionArgs {
+export interface BuildLoadedSessionArgs extends DisplaySelectionAvailabilityConfig {
   sessionId: string;
   decoded: DecodedExrImage;
   filename: string;
@@ -58,74 +45,51 @@ export interface BuildLoadedSessionArgs {
   hasActiveSession: boolean;
   previousImage: DecodedExrImage | null;
   autoFitImageOnSelect: boolean;
-  stokesParameterVisibility?: StokesParameterVisibilitySettings;
-  spectralRgbGroupingEnabled?: boolean;
-  channelRecognitionSettings?: ChannelRecognitionSettings;
-  channelRecognitionNameRules?: ChannelRecognitionNameRules;
 }
 
-export interface BuildSwitchedSessionStateOptions {
+export interface BuildSwitchedSessionStateOptions extends DisplaySelectionAvailabilityConfig {
   autoFitViewport?: ViewportInfo | null;
   autoFitInsets?: ViewportInsets | null;
-  stokesParameterVisibility?: StokesParameterVisibilitySettings;
-  spectralRgbGroupingEnabled?: boolean;
-  channelRecognitionSettings?: ChannelRecognitionSettings;
-  channelRecognitionNameRules?: ChannelRecognitionNameRules;
 }
 
 export function buildLoadedSession(args: BuildLoadedSessionArgs): OpenedImageSession {
-  const generatedDisplayName = buildSessionDisplayName(
-    args.filename,
-    args.existingSessions.map((session) => session.filename)
-  );
   const customDisplayName = normalizeSessionDisplayName(args.displayName);
-  const defaultBaseState = buildViewerStateForLayer(
-    createClearedViewerState(args.defaultColormapId),
-    args.decoded,
-    0,
-    {
-      stokesParameterVisibility: args.stokesParameterVisibility,
-      spectralRgbGroupingEnabled: args.spectralRgbGroupingEnabled,
-      channelRecognitionSettings: args.channelRecognitionSettings,
-      channelRecognitionNameRules: args.channelRecognitionNameRules
-    }
-  );
-  const defaultDisplaySize = resolveDisplayImageSize(
-    args.decoded.width,
-    args.decoded.height,
-    defaultBaseState.displaySelection
-  );
-  const fitView = computeFitView(args.viewport, defaultDisplaySize.width, defaultDisplaySize.height, args.fitInsets);
-  const defaultSessionState = {
-    ...defaultBaseState,
-    zoom: fitView.zoom,
-    panX: fitView.panX,
-    panY: fitView.panY
-  };
   const baseSession: OpenedImageSession = {
     id: args.sessionId,
     filename: args.filename,
-    displayName: customDisplayName ?? generatedDisplayName,
+    displayName: customDisplayName ?? buildSessionDisplayName(
+      args.filename,
+      args.existingSessions.map((session) => session.filename)
+    ),
     ...(customDisplayName ? { displayNameIsCustom: true } : {}),
     fileSizeBytes: args.fileSizeBytes,
     source: args.source,
     decoded: args.decoded,
-    state: defaultSessionState
+    state: createClearedViewerState(args.defaultColormapId)
   };
-  const sessionState = args.hasActiveSession
-    ? buildSwitchedSessionState(baseSession, args.currentSessionState, args.previousImage, {
-        autoFitViewport: args.autoFitImageOnSelect ? args.viewport : null,
-        autoFitInsets: args.autoFitImageOnSelect ? args.fitInsets ?? null : null,
-        stokesParameterVisibility: args.stokesParameterVisibility,
-        spectralRgbGroupingEnabled: args.spectralRgbGroupingEnabled,
-        channelRecognitionSettings: args.channelRecognitionSettings,
-        channelRecognitionNameRules: args.channelRecognitionNameRules
-      })
-    : defaultSessionState;
+
+  // An image-to-image switch computes its own fit or carries the old view.
+  // Other modes still need a fitted image camera for switching back to 2D.
+  if (!args.hasActiveSession || args.currentSessionState.viewerMode !== 'image') {
+    const initial = buildViewerStateForLayer(baseSession.state, args.decoded, 0, args);
+    const size = resolveDisplayImageSize(args.decoded.width, args.decoded.height, initial.displaySelection);
+    const fit = computeFitView(args.viewport, size.width, size.height, args.fitInsets);
+    baseSession.state = { ...initial, ...fit };
+  }
+  if (!args.hasActiveSession) {
+    return baseSession;
+  }
 
   return {
     ...baseSession,
-    state: sessionState
+    state: buildSwitchedSessionState(baseSession, args.currentSessionState, args.previousImage, {
+      autoFitViewport: args.autoFitImageOnSelect ? args.viewport : null,
+      autoFitInsets: args.autoFitImageOnSelect ? args.fitInsets ?? null : null,
+      stokesParameterVisibility: args.stokesParameterVisibility,
+      spectralRgbGroupingEnabled: args.spectralRgbGroupingEnabled,
+      channelRecognitionSettings: args.channelRecognitionSettings,
+      channelRecognitionNameRules: args.channelRecognitionNameRules
+    })
   };
 }
 
@@ -154,47 +118,7 @@ export function buildReloadedSession(
 }
 
 export function createClearedViewerState(_defaultColormapId: string): ViewerSessionState {
-  return {
-    exposureEv: 0,
-    channelThumbnailExposureEv: 0,
-    displayGamma: DEFAULT_DISPLAY_GAMMA,
-    channelThumbnailDisplayGamma: DEFAULT_DISPLAY_GAMMA,
-    viewerMode: 'image',
-    panoramaDisplayMode: 'image',
-    panoramaLightingMethod: 'pathTracing',
-    pathTracingMaxSamples: DEFAULT_PATH_TRACING_MAX_SAMPLES,
-    environmentSphereMaterial: createDefaultEnvironmentSphereMaterial(),
-    visualizationMode: 'rgb',
-    activeColormapId: null,
-    colormapExposureEv: 0,
-    colormapGamma: 1,
-    colormapRange: null,
-    colormapRangeMode: 'alwaysAuto',
-    colormapZeroCentered: false,
-    colormapReversed: false,
-    stokesDegreeModulation: createDefaultStokesDegreeModulation(),
-    stokesAolpDegreeModulationMode: DEFAULT_STOKES_AOLP_DEGREE_MODULATION_MODE,
-    stokesAolpDegreeModulationGamma: 1,
-    zoom: 1,
-    panX: 0,
-    panY: 0,
-    panoramaYawDeg: 0,
-    panoramaPitchDeg: 0,
-    panoramaHfovDeg: DEFAULT_PANORAMA_HFOV_DEG,
-    depthYawDeg: 0,
-    depthPitchDeg: 0,
-    depthZoom: DEFAULT_DEPTH_ZOOM,
-    depthTargetX: DEFAULT_DEPTH_TARGET,
-    depthTargetY: DEFAULT_DEPTH_TARGET,
-    depthTargetZ: DEFAULT_DEPTH_TARGET,
-    activeLayer: 0,
-    displaySelection: null,
-    depthChannel: null,
-    depthFocalLengthPx: null,
-    depthPointSizePx: DEFAULT_DEPTH_POINT_SIZE_PX,
-    lockedPixel: null,
-    roi: null
-  };
+  return createInitialState();
 }
 
 export function buildReloadedSessionState(
@@ -206,61 +130,48 @@ export function buildReloadedSessionState(
   channelRecognitionSettings?: ChannelRecognitionSettings,
   channelRecognitionNameRules?: ChannelRecognitionNameRules
 ): ViewerSessionState {
-  const resolvedState = buildViewerStateForLayer(
-    currentState,
-    decoded,
-    currentState.activeLayer,
-    { stokesParameterVisibility, spectralRgbGroupingEnabled, channelRecognitionSettings, channelRecognitionNameRules }
-  );
-  const displaySize = resolveDisplayImageSize(decoded.width, decoded.height, resolvedState.displaySelection);
-  const lockedPixel = currentState.lockedPixel
-    ? clampPixelToImageBounds(currentState.lockedPixel, displaySize.width, displaySize.height)
-    : null;
-  const roi = currentState.roi
-    ? clampImageRoiToBounds(currentState.roi, displaySize.width, displaySize.height)
-    : null;
-  const nextImageCamera = currentState.viewerMode === 'image'
-    ? {
-        zoom: currentState.zoom,
-        ...remapPanToImageCenterAnchor(
-          currentState.panX,
-          currentState.panY,
-          previousImage,
-          decoded,
-          currentState.displaySelection,
-          resolvedState.displaySelection
-        )
-      }
-    : {
-        zoom: currentState.zoom,
-        panX: currentState.panX,
-        panY: currentState.panY
-      };
+  const nextState = resolveSessionLayer(currentState, decoded, {
+    stokesParameterVisibility,
+    spectralRgbGroupingEnabled,
+    channelRecognitionSettings,
+    channelRecognitionNameRules
+  });
+  if (currentState.viewerMode === 'image') {
+    Object.assign(nextState, remapPanToImageCenterAnchor(
+      currentState.panX,
+      currentState.panY,
+      previousImage,
+      decoded,
+      currentState.displaySelection,
+      nextState.displaySelection
+    ));
+  }
 
-  const nextState = buildViewerStateForLayer(
-    {
-      ...currentState,
-      ...nextImageCamera,
-      displaySelection: cloneDisplaySelection(resolvedState.displaySelection),
-      lockedPixel,
-      roi
-    },
-    decoded,
-    currentState.activeLayer,
-    { stokesParameterVisibility, spectralRgbGroupingEnabled, channelRecognitionSettings, channelRecognitionNameRules }
-  );
-  if (currentState.viewerMode === '3d') {
-    const nextLayer = decoded.layers[nextState.activeLayer] ?? null;
+  return nextState;
+}
+
+function resolveSessionLayer(
+  state: ViewerSessionState,
+  decoded: DecodedExrImage,
+  config: DisplaySelectionAvailabilityConfig
+): ViewerSessionState {
+  const nextState = buildViewerStateForLayer(state, decoded, state.activeLayer, config);
+  nextState.displaySelection = cloneDisplaySelection(nextState.displaySelection);
+  const size = resolveDisplayImageSize(decoded.width, decoded.height, nextState.displaySelection);
+  nextState.lockedPixel = state.lockedPixel
+    ? clampPixelToImageBounds(state.lockedPixel, size.width, size.height)
+    : null;
+  nextState.roi = state.roi
+    ? clampImageRoiToBounds(state.roi, size.width, size.height)
+    : null;
+  if (state.viewerMode === '3d') {
+    const nextLayer = decoded.layers[nextState.activeLayer];
     nextState.depthChannel = nextLayer
-      ? resolveDepthChannelForLayer(
-          nextLayer.channelNames,
-          currentState.depthChannel,
-          {
-            allowArbitraryZSuffix: true,
-            channelRecognitionSettings,
-            channelRecognitionNameRules
-          }
-        )
+      ? resolveDepthChannelForLayer(nextLayer.channelNames, state.depthChannel, {
+          allowArbitraryZSuffix: true,
+          channelRecognitionSettings: config.channelRecognitionSettings,
+          channelRecognitionNameRules: config.channelRecognitionNameRules
+        })
       : null;
     if (!nextState.depthChannel) {
       nextState.viewerMode = 'image';
@@ -276,38 +187,6 @@ export function buildSwitchedSessionState(
   previousImage: DecodedExrImage | null,
   options: BuildSwitchedSessionStateOptions = {}
 ): ViewerSessionState {
-  const resolvedState = buildViewerStateForLayer(
-    {
-      ...cloneViewerSessionState(nextSession.state),
-      displaySelection: cloneDisplaySelection(currentState.displaySelection)
-    },
-    nextSession.decoded,
-    nextSession.state.activeLayer,
-    {
-      stokesParameterVisibility: options.stokesParameterVisibility,
-      spectralRgbGroupingEnabled: options.spectralRgbGroupingEnabled,
-      channelRecognitionSettings: options.channelRecognitionSettings,
-      channelRecognitionNameRules: options.channelRecognitionNameRules
-    }
-  );
-  const displaySize = resolveDisplayImageSize(
-    nextSession.decoded.width,
-    nextSession.decoded.height,
-    resolvedState.displaySelection
-  );
-  const lockedPixel = currentState.lockedPixel
-    ? clampPixelToImageBounds(currentState.lockedPixel, displaySize.width, displaySize.height)
-    : null;
-  const roi = currentState.roi
-    ? clampImageRoiToBounds(currentState.roi, displaySize.width, displaySize.height)
-    : null;
-  const nextImageCamera = buildSwitchedImageCamera(
-    nextSession,
-    currentState,
-    previousImage,
-    resolvedState.displaySelection,
-    options
-  );
   const nextPanoramaCamera = currentState.viewerMode === 'panorama'
     ? {
         panoramaYawDeg: currentState.panoramaYawDeg,
@@ -337,7 +216,7 @@ export function buildSwitchedSessionState(
         depthTargetZ: nextSession.state.depthTargetZ
       };
 
-  const nextState = buildViewerStateForLayer(
+  const nextState = resolveSessionLayer(
     {
       ...cloneViewerSessionState(nextSession.state),
       viewerMode: currentState.viewerMode,
@@ -345,49 +224,32 @@ export function buildSwitchedSessionState(
       panoramaLightingMethod: currentState.panoramaLightingMethod ?? 'pathTracing',
       pathTracingMaxSamples: normalizePathTracingMaxSamples(currentState.pathTracingMaxSamples),
       environmentSphereMaterial: cloneEnvironmentSphereMaterial(currentState.environmentSphereMaterial),
-      ...nextImageCamera,
       ...nextPanoramaCamera,
       ...nextDepthCamera,
       exposureEv: currentState.exposureEv,
       channelThumbnailExposureEv: currentState.channelThumbnailExposureEv,
       displayGamma: currentState.displayGamma,
       channelThumbnailDisplayGamma: currentState.channelThumbnailDisplayGamma,
-      displaySelection: cloneDisplaySelection(resolvedState.displaySelection),
+      displaySelection: currentState.displaySelection,
       depthChannel: currentState.depthChannel,
       depthFocalLengthPx: currentState.depthFocalLengthPx,
       depthPointSizePx: currentState.depthPointSizePx,
       stokesDegreeModulation: { ...currentState.stokesDegreeModulation },
       stokesAolpDegreeModulationMode: currentState.stokesAolpDegreeModulationMode,
       stokesAolpDegreeModulationGamma: currentState.stokesAolpDegreeModulationGamma,
-      lockedPixel,
-      roi
+      lockedPixel: currentState.lockedPixel,
+      roi: currentState.roi
     },
     nextSession.decoded,
-    resolvedState.activeLayer,
-    {
-      stokesParameterVisibility: options.stokesParameterVisibility,
-      spectralRgbGroupingEnabled: options.spectralRgbGroupingEnabled,
-      channelRecognitionSettings: options.channelRecognitionSettings,
-      channelRecognitionNameRules: options.channelRecognitionNameRules
-    }
+    options
   );
-  if (currentState.viewerMode === '3d') {
-    const nextLayer = nextSession.decoded.layers[nextState.activeLayer] ?? null;
-    nextState.depthChannel = nextLayer
-      ? resolveDepthChannelForLayer(
-          nextLayer.channelNames,
-          currentState.depthChannel,
-          {
-            allowArbitraryZSuffix: true,
-            channelRecognitionSettings: options.channelRecognitionSettings,
-            channelRecognitionNameRules: options.channelRecognitionNameRules
-          }
-        )
-      : null;
-    if (!nextState.depthChannel) {
-      nextState.viewerMode = 'image';
-    }
-  }
+  Object.assign(nextState, buildSwitchedImageCamera(
+    nextSession,
+    currentState,
+    previousImage,
+    nextState.displaySelection,
+    options
+  ));
 
   if (!shouldCarryColormapState(currentState.displaySelection, nextState.displaySelection)) {
     return nextState;
@@ -454,7 +316,7 @@ export function buildResetSessionState(
   defaultColormapId: string,
   viewport: ViewportInfo,
   fitInsets?: ViewportInsets,
-  options: Pick<BuildSwitchedSessionStateOptions, 'stokesParameterVisibility' | 'spectralRgbGroupingEnabled' | 'channelRecognitionSettings' | 'channelRecognitionNameRules'> = {}
+  options: DisplaySelectionAvailabilityConfig = {}
 ): ViewerSessionState {
   const resetBaseState = buildResetSessionBaseState(
     activeSession,
@@ -484,7 +346,7 @@ export function buildResetSessionBaseState(
   activeSession: OpenedImageSession | null,
   currentState: ViewerSessionState,
   defaultColormapId: string,
-  options: Pick<BuildSwitchedSessionStateOptions, 'stokesParameterVisibility' | 'spectralRgbGroupingEnabled' | 'channelRecognitionSettings' | 'channelRecognitionNameRules'> = {}
+  options: DisplaySelectionAvailabilityConfig = {}
 ): ViewerSessionState {
   if (!activeSession) {
     return createClearedViewerState(defaultColormapId);

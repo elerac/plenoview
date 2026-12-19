@@ -139,6 +139,64 @@ describe('session resource display names', () => {
 });
 
 describe('session resource auto-fit handling', () => {
+  it('fits and clamps overlays to the carried Mueller display when loading another image', () => {
+    const currentSessionState = {
+      ...createInitialState(),
+      displaySelection: createMuellerMatrixSelection(),
+      lockedPixel: { ix: 7, iy: 3 },
+      roi: { x0: 1, y0: 1, x1: 11, y1: 11 }
+    };
+    const session = buildLoadedSession({
+      sessionId: 'session-2',
+      decoded: createMuellerImage(2, 1),
+      filename: 'second.exr',
+      fileSizeBytes: 16,
+      source: { kind: 'url', url: '/second.exr' },
+      existingSessions: [],
+      defaultColormapId: '0',
+      viewport: { width: 80, height: 40 },
+      currentSessionState,
+      hasActiveSession: true,
+      previousImage: createMuellerImage(3, 3),
+      autoFitImageOnSelect: true
+    });
+
+    expect(session.state).toMatchObject({
+      displaySelection: currentSessionState.displaySelection,
+      lockedPixel: { ix: 7, iy: 3 },
+      roi: { x0: 1, y0: 1, x1: 7, y1: 3 },
+      zoom: 10,
+      panX: 4,
+      panY: 2
+    });
+    expect(session.state.displaySelection).not.toBe(currentSessionState.displaySelection);
+    expect(currentSessionState.roi).toEqual({ x0: 1, y0: 1, x1: 11, y1: 11 });
+  });
+
+  it.each(['panorama', '3d'] as const)('prepares a fitted image view when loading from %s mode', (viewerMode) => {
+    const session = buildLoadedSession({
+      sessionId: 'session-2',
+      decoded: createSizedImage(8, 8),
+      filename: 'second.exr',
+      fileSizeBytes: 16,
+      source: { kind: 'url', url: '/second.exr' },
+      existingSessions: [],
+      defaultColormapId: '0',
+      viewport: { width: 200, height: 100 },
+      currentSessionState: { ...createInitialState(), viewerMode, zoom: 3, panX: 4, panY: 5 },
+      hasActiveSession: true,
+      previousImage: createSizedImage(6, 6),
+      autoFitImageOnSelect: false
+    });
+
+    expect(session.state).toMatchObject({
+      viewerMode: viewerMode === '3d' ? 'image' : 'panorama',
+      zoom: 12.5,
+      panX: 4,
+      panY: 4
+    });
+  });
+
   it('carries environment sphere material and sample ceiling across session switches and resets', () => {
     const decoded = createSizedImage(2, 2);
     const storedState = createInitialState();
