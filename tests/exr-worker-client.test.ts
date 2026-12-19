@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DECODE_HEAP_IDLE_TIMEOUT_MS,
   disposeDecodeWorker,
   loadExrOffMainThread,
   setDecodeMemoryReservationManager,
@@ -55,6 +56,7 @@ class WorkerMock {
 
 afterEach(() => {
   disposeDecodeWorker();
+  vi.useRealTimers();
   setDecodeMemoryReservationManager(new DecodeMemoryReservationManager());
   setMaxDecodeWorkers(getDefaultImageLoadWorkers());
   vi.unstubAllGlobals();
@@ -62,6 +64,77 @@ afterEach(() => {
 });
 
 describe('exr worker client', () => {
+  it('releases a large fallback heap after the last decode, including failed decodes', async () => {
+    vi.stubGlobal('Worker', undefined);
+    vi.useFakeTimers();
+    const runtime = await import('../src/exr-runtime');
+    const measured = runtime.getExrRuntimeHeapBytes;
+    vi.spyOn(runtime, 'getExrRuntimeHeapBytes').mockReturnValue(256 * 1024 * 1024);
+    const bytes = new Uint8Array(readFileSync(new URL('../public/cbox_rgb.exr', import.meta.url)));
+    const image = await loadExrOffMainThread(bytes);
+    expect(measured()).toBeGreaterThan(0);
+    vi.advanceTimersByTime(DECODE_HEAP_IDLE_TIMEOUT_MS - 1);
+    await expect(loadExrOffMainThread(new Uint8Array([1]))).rejects.toThrow();
+    vi.advanceTimersByTime(1);
+    expect(measured()).toBeGreaterThan(0);
+    vi.advanceTimersByTime(DECODE_HEAP_IDLE_TIMEOUT_MS);
+    expect(measured()).toBe(0);
+    expect(image.layers[0].channelStorage.kind).toBe('planar-f32');
+    expect((await loadExrOffMainThread(bytes)).width).toBe(image.width);
+    disposeDecodeWorker();
+    expect(measured()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a large worker alive through reuse and retires it after a full idle interval', async () => {
+    vi.useFakeTimers();
+    const workers = installWorkerMock();
+    const heapBytes = 256 * 1024 * 1024;
+    const first = loadExrOffMainThread(new Uint8Array([1]));
+    const worker = workers[0];
+    const id = worker.postMessage.mock.calls[0][0].id;
+    worker.emitMessage({ id, ok: true, image: createDecodedImage(), heapBytes });
+    await first;
+    vi.advanceTimersByTime(DECODE_HEAP_IDLE_TIMEOUT_MS - 1);
+    expect(worker.terminate).not.toHaveBeenCalled();
+
+    const retry = loadExrOffMainThread(new Uint8Array([2]));
+    worker.emitMessage({ id, ok: false, error: 'stale', heapBytes });
+    vi.advanceTimersByTime(DECODE_HEAP_IDLE_TIMEOUT_MS);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    const retryId = worker.postMessage.mock.calls[1][0].id;
+    worker.emitMessage({ id: retryId, ok: false, error: 'bad file', heapBytes });
+    await expect(retry).rejects.toThrow('bad file');
+    vi.advanceTimersByTime(DECODE_HEAP_IDLE_TIMEOUT_MS);
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+
+    const next = loadExrOffMainThread(new Uint8Array([3]));
+    expect(workers).toHaveLength(2);
+    const nextId = workers[1].postMessage.mock.calls[0][0].id;
+    workers[1].emitMessage({ id: nextId, ok: true, image: createDecodedImage(), heapBytes: 24 * 1024 * 1024 });
+    await next;
+    vi.advanceTimersByTime(DECODE_HEAP_IDLE_TIMEOUT_MS * 2);
+    expect(workers[1].terminate).not.toHaveBeenCalled();
+  });
+
+  it('clears idle timers on disposal and rearms them if worker posting fails', async () => {
+    vi.useFakeTimers();
+    const workers = installWorkerMock();
+    const first = loadExrOffMainThread(new Uint8Array([1]));
+    const worker = workers[0];
+    const id = worker.postMessage.mock.calls[0][0].id;
+    worker.emitMessage({ id, ok: true, image: createDecodedImage(), heapBytes: 128 * 1024 * 1024 });
+    await first;
+    expect(vi.getTimerCount()).toBe(1);
+    worker.postMessage.mockImplementationOnce(() => { throw new Error('post failed'); });
+    await expect(loadExrOffMainThread(new Uint8Array([2]))).rejects.toThrow('post failed');
+    expect(vi.getTimerCount()).toBe(1);
+    disposeDecodeWorker();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(DECODE_HEAP_IDLE_TIMEOUT_MS);
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+  });
+
   it('loads the main-thread decoder on demand when workers are unavailable', async () => {
     vi.stubGlobal('Worker', undefined);
     const bytes = new Uint8Array(readFileSync(new URL('../public/cbox_rgb.exr', import.meta.url)));

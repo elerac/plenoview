@@ -3,6 +3,8 @@ import { parseExrMetadata } from './exr-metadata';
 import { decodeRawExr } from './exr-runtime';
 import type { DecodedExrImage } from './types';
 
+export { getExrRuntimeHeapBytes, releaseSerialExrRuntime } from './exr-runtime';
+
 export async function loadExr(bytes: Uint8Array): Promise<DecodedExrImage> {
   const metadata = parseExrMetadata(bytes);
   const { width, height, layers } = await decodeRawExr(bytes, metadata);

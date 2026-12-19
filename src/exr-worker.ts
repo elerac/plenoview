@@ -1,6 +1,6 @@
 import { loadExr } from './exr';
 import { collectDecodedImageTransferables } from './decode-transferables';
-import { configureExrRuntime } from './exr-runtime';
+import { configureExrRuntime, getExrRuntimeHeapBytes } from './exr-runtime';
 import {
   createDecodeErrorContext,
   createDecodeErrorPayload,
@@ -24,11 +24,13 @@ export type DecodeWorkerResponse =
   | {
       id: number;
       ok: true;
+      heapBytes: number;
       image: DecodedExrImage;
     }
   | {
       id: number;
       ok: false;
+      heapBytes: number;
       error: DecodeErrorPayload | string;
     };
 
@@ -56,6 +58,7 @@ async function decodeAndReply(request: DecodeWorkerRequest): Promise<void> {
       {
         id: request.id,
         ok: true,
+        heapBytes: getExrRuntimeHeapBytes(),
         image
       } satisfies DecodeWorkerResponse,
       collectDecodedImageTransferables(image)
@@ -65,6 +68,7 @@ async function decodeAndReply(request: DecodeWorkerRequest): Promise<void> {
     worker.postMessage({
       id: request.id,
       ok: false,
+      heapBytes: getExrRuntimeHeapBytes(),
       error: createDecodeErrorPayload(error, context)
     } satisfies DecodeWorkerResponse);
   }

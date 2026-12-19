@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { getExrRuntimeHeapBytes, releaseSerialExrRuntime } from '../src/exr-runtime';
+import type { DecodeWorkerResponse } from '../src/exr-worker';
 import {
   resolveExrRuntimeWasmUrl,
   resolveThreadedExrRuntimeModuleUrl,
@@ -6,6 +9,33 @@ import {
 } from '../src/exr-runtime-urls';
 
 describe('exr runtime', () => {
+  it('reports retained heap capacity on successful and failed worker replies', async () => {
+    const addEventListener = vi.fn();
+    const postMessage = vi.fn();
+    vi.stubGlobal('self', { addEventListener, postMessage });
+    try {
+      await import('../src/exr-worker');
+      const listener = addEventListener.mock.calls[0][1];
+      function decode(id: number, bytes: Uint8Array) {
+        return new Promise<DecodeWorkerResponse>((resolve) => {
+          postMessage.mockImplementationOnce(resolve);
+          listener({ data: { id, bytes, threadCount: 1 } });
+        });
+      }
+      const bytes = new Uint8Array(readFileSync(new URL('../public/cbox_rgb.exr', import.meta.url)));
+      const success = await decode(1, bytes);
+      expect(success.ok).toBe(true);
+      expect(success.heapBytes).toBeGreaterThan(0);
+      expect(success.heapBytes).toBe(getExrRuntimeHeapBytes());
+      const failure = await decode(2, new Uint8Array([1]));
+      expect(failure.ok).toBe(false);
+      expect(failure.heapBytes).toBe(getExrRuntimeHeapBytes());
+    } finally {
+      vi.unstubAllGlobals();
+      releaseSerialExrRuntime();
+    }
+  });
+
   it('resolves root-relative wasm asset URLs against the page origin', () => {
     expect(
       resolveExrRuntimeWasmUrl(

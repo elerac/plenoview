@@ -36,6 +36,18 @@ let configuredThreadedModuleUrl: string | null = null;
 let configuredThreadCount = 1;
 let threadedRuntimeUnavailable = false;
 
+// Freeing the decoder's allocations does not shrink the WASM linear memory.
+// A worker can load both modules when it switches between single files and folders.
+export function getExrRuntimeHeapBytes(): number {
+  return (serialWasm?.HEAPU8.byteLength ?? 0) + (threadedWasm?.HEAPU8.byteLength ?? 0);
+}
+
+// The main-thread fallback only uses the serial module. Threaded decoders are
+// released by terminating their worker, including its pool of child workers.
+export function releaseSerialExrRuntime(): void {
+  serialWasm = null;
+}
+
 export function configureExrRuntime(options: {
   wasmUrl?: string | null;
   threadedWasmUrl?: string | null;

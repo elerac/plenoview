@@ -64,6 +64,8 @@ interface DecodeWorkerSlot {
   worker: Worker;
   active: DecodeRequest | null;
   retireWhenIdle: boolean;
+  heapBytes: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
   onMessage: (event: MessageEvent<DecodeWorkerResponse>) => void;
   onError: (event: ErrorEvent) => void;
   onMessageError: () => void;
@@ -73,6 +75,9 @@ let nextRequestId = 1;
 let nextWorkerSlotId = 1;
 let maxDecodeWorkers = getDefaultImageLoadWorkers();
 let decodeWorkersUnavailable = false;
+let mainThreadRuntime: typeof import('./exr') | null = null;
+let mainThreadIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let activeMainThreadDecodes = 0;
 let decodeMemoryReservationManager = new DecodeMemoryReservationManager();
 const decodeWorkersSupported = import.meta.env.MODE !== 'vscode';
 const queuedDecodes: DecodeRequest[] = [];
@@ -83,6 +88,9 @@ const exrThreadedModuleUrl = resolveThreadedExrRuntimeModuleUrl(
   threadedWasmModuleAssetUrl
 );
 export const DECODE_MEMORY_PRESSURE_RETRY_DELAY_MS = 5000;
+// Keep small runtimes warm. Large ones can still serve consecutive folder loads.
+const LARGE_DECODE_HEAP_BYTES = 128 * 1024 * 1024;
+export const DECODE_HEAP_IDLE_TIMEOUT_MS = 5000;
 
 export function setDecodeMemoryReservationManager(manager: DecodeMemoryReservationManager): void {
   decodeMemoryReservationManager = manager;
@@ -171,7 +179,43 @@ export function disposeDecodeWorker(error: Error = createAbortError('EXR decode 
     terminateDecodeWorkerSlot(slot);
   }
 
+  releaseMainThreadRuntime();
   decodeWorkersUnavailable = false;
+}
+
+function clearMainThreadIdleTimer(): void {
+  if (mainThreadIdleTimer !== null) {
+    clearTimeout(mainThreadIdleTimer);
+    mainThreadIdleTimer = null;
+  }
+}
+
+function releaseMainThreadRuntime(): void {
+  clearMainThreadIdleTimer();
+  mainThreadRuntime?.releaseSerialExrRuntime();
+  mainThreadRuntime = null;
+}
+
+async function loadWithMainThreadRuntime(
+  runtime: typeof import('./exr'),
+  bytes: Uint8Array
+): Promise<DecodedExrImage> {
+  clearMainThreadIdleTimer();
+  mainThreadRuntime = runtime;
+  activeMainThreadDecodes += 1;
+  try {
+    return await runtime.loadExr(bytes);
+  } finally {
+    activeMainThreadDecodes -= 1;
+    if (activeMainThreadDecodes === 0) {
+      if (!mainThreadRuntime) {
+        // Disposal can occur while the module is still initializing.
+        runtime.releaseSerialExrRuntime();
+      } else if (runtime.getExrRuntimeHeapBytes() >= LARGE_DECODE_HEAP_BYTES) {
+        mainThreadIdleTimer = setTimeout(releaseMainThreadRuntime, DECODE_HEAP_IDLE_TIMEOUT_MS);
+      }
+    }
+  }
 }
 
 async function decodeOnMainThread(
@@ -186,11 +230,11 @@ async function decodeOnMainThread(
       throwIfAborted(signal, 'EXR decode was aborted.');
     }
     await reserveMainThreadDecode(request);
-    const { loadExr } = await import('./exr');
+    const runtime = await import('./exr');
     if (signal) {
       throwIfAborted(signal, 'EXR decode was aborted.');
     }
-    const image = await loadExr(bytes);
+    const image = await loadWithMainThreadRuntime(runtime, bytes);
     if (signal) {
       throwIfAborted(signal, 'EXR decode was aborted.');
     }
@@ -226,6 +270,8 @@ function createDecodeWorkerSlot(): DecodeWorkerSlot {
     worker,
     active: null,
     retireWhenIdle: false,
+    heapBytes: 0,
+    idleTimer: null,
     onMessage: (event) => {
       handleWorkerMessage(slot, event.data);
     },
@@ -327,6 +373,7 @@ function handleWorkerMessage(slot: DecodeWorkerSlot, response: DecodeWorkerRespo
   }
 
   slot.active = null;
+  slot.heapBytes = response.heapBytes;
   if (response.ok) {
     request.resource = successResource(request.key, response.image);
     cleanupDecodeRequest(request);
@@ -353,7 +400,15 @@ function handleWorkerFailure(slot: DecodeWorkerSlot, payload: DecodeErrorPayload
   pumpDecodeQueue();
 }
 
+function clearWorkerIdleTimer(slot: DecodeWorkerSlot): void {
+  if (slot.idleTimer !== null) {
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = null;
+  }
+}
+
 function terminateDecodeWorkerSlot(slot: DecodeWorkerSlot): void {
+  clearWorkerIdleTimer(slot);
   const index = workerSlots.indexOf(slot);
   if (index >= 0) {
     workerSlots.splice(index, 1);
@@ -366,8 +421,17 @@ function terminateDecodeWorkerSlot(slot: DecodeWorkerSlot): void {
 }
 
 function releaseDecodeWorkerSlot(slot: DecodeWorkerSlot): void {
+  if (slot.active || !workerSlots.includes(slot)) {
+    return;
+  }
   if (slot.retireWhenIdle || workerSlots.length > maxDecodeWorkers) {
     terminateDecodeWorkerSlot(slot);
+  } else if (slot.heapBytes >= LARGE_DECODE_HEAP_BYTES) {
+    slot.idleTimer = setTimeout(() => {
+      if (!slot.active) {
+        terminateDecodeWorkerSlot(slot);
+      }
+    }, DECODE_HEAP_IDLE_TIMEOUT_MS);
   }
 }
 
@@ -488,6 +552,7 @@ function getActiveDecodeCount(): number {
 }
 
 function startDecodeRequest(slot: DecodeWorkerSlot, request: DecodeRequest): void {
+  clearWorkerIdleTimer(slot);
   slot.active = request;
   try {
     request.admissionState = 'started';
