@@ -326,6 +326,47 @@ describe('session controller shim', () => {
     expect(controller.getSessions().map((session) => session.filename)).toEqual(['b.exr', 'a.exr']);
   });
 
+  it('drops buffered desktop results when all sessions close during an ordered commit', async () => {
+    const entries = ['broken', 'first', 'second'].map((name) => ({
+      grantId: name,
+      path: `/renders/${name}.exr`,
+      filename: `${name}.exr`,
+      fileSizeBytes: 1
+    }));
+    const first = createDeferred<DecodedExrImage>();
+    const failure = new Error('invalid EXR');
+    const onPathSessionLoadFailed = vi.fn();
+    const onPathSessionLoaded = vi.fn(() => controller.closeAllSessions());
+    const { controller, core } = createController({
+      maxWorkers: 3,
+      pathFileProvider: {
+        resolveExrPaths: async () => entries,
+        listExrFolder: async () => entries,
+        openRecentFile: async () => entries[0],
+        readExrFile: async (grantId) => ({ grantId, bytes: new Uint8Array([1]) })
+      },
+      decodeBytes: async (_, options) => {
+        if (options?.filename === 'broken.exr') throw failure;
+        return options?.filename === 'first.exr' ? first.promise : createDecodedImage();
+      },
+      onPathSessionLoadFailed,
+      onPathSessionLoaded
+    });
+
+    const pending = controller.enqueuePathEntries(entries);
+    await vi.waitFor(() => expect(onPathSessionLoadFailed).toHaveBeenCalledWith(entries[0], failure));
+    expect(onPathSessionLoaded).not.toHaveBeenCalled();
+    expect(core.getState().pendingOpenedImages).toHaveLength(2);
+    first.resolve(createDecodedImage());
+    await pending;
+
+    expect(onPathSessionLoaded).toHaveBeenCalledTimes(1);
+    expect(onPathSessionLoaded).toHaveBeenCalledWith(entries[1]);
+    expect(controller.getSessions()).toEqual([]);
+    expect(core.getState().pendingOpenedImages).toEqual([]);
+    expect(core.getState().isLoading).toBe(false);
+  });
+
   it('applies explicit file display names without replacing source filenames', async () => {
     const { controller, core } = createController();
 
@@ -609,6 +650,29 @@ describe('session controller shim', () => {
     expect(controller.getSessions().map((session) => session.filename)).toEqual(['second.exr']);
     expect(controller.getActiveSession()?.filename).toBe('second.exr');
     expect(core.getState().errorMessage).toBe('Load failed: decode failed');
+  });
+
+  it('recomputes duplicate names after an early close and skips an independently aborted decode', async () => {
+    const second = createDeferred<DecodedExrImage>();
+    const { controller, core } = createController({
+      maxWorkers: 3,
+      decodeBytes: async (bytes) => bytes[0] === 2 ? second.promise : createDecodedImage(bytes[0], 1)
+    });
+    const pending = controller.enqueueFiles([1, 2, 3].map((value) => createFile('frame.exr', [value])));
+    expect(core.getState().pendingOpenedImages.map((row) => row.displayName)).toEqual([
+      'frame.exr', 'frame.exr (2)', 'frame.exr (3)'
+    ]);
+    await vi.waitFor(() => expect(controller.getSessions()).toHaveLength(1));
+    controller.closeSession(controller.getSessions()[0].id);
+    expect(core.getState().pendingOpenedImages).toHaveLength(2);
+    second.reject(new DOMException('Cancelled', 'AbortError'));
+    await pending;
+
+    expect(controller.getSessions()).toHaveLength(1);
+    expect(controller.getActiveSession()).toMatchObject({ displayName: 'frame.exr', decoded: { width: 3 } });
+    expect(core.getState().pendingOpenedImages).toEqual([]);
+    expect(core.getState().errorMessage).toBeNull();
+    expect(core.getState().isLoading).toBe(false);
   });
 
   it('activates the first successful decode when earlier files in a multi-file open fail', async () => {

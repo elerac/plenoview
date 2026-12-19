@@ -178,52 +178,21 @@ interface PendingLoadResource {
   requestId: number;
 }
 
-interface ReservedFileLoad {
-  file: File;
-  reservation: PendingOpenedImageReservation;
-}
+type LocalLoad = { file: File } | { entry: DesktopFileEntry };
 
-interface ReservedPathLoad {
-  entry: DesktopFileEntry;
-  reservation: PendingOpenedImageReservation;
-}
+type LoadResult =
+  | { status: 'loaded'; decoded: DecodedExrImage }
+  | { status: 'aborted' }
+  | { status: 'failed'; error: unknown };
 
-interface PendingOpenedImageReservationGroup {
+interface OrderedLoadGroup {
   priority: LoadQueuePriority;
-  category: string;
-  sessionIds: string[];
-}
-
-type OrderedFileLoadResult =
-  | {
-      status: 'loaded';
-      decoded: DecodedExrImage;
-    }
-  | {
-      status: 'failed';
-      error: unknown;
-    };
-
-interface OrderedFileLoadGroup {
-  reservedLoads: ReservedFileLoad[];
-  results: Array<OrderedFileLoadResult | null>;
-  nextCommitIndex: number;
-  activatedLoadedFile: boolean;
-}
-
-type OrderedPathLoadResult =
-  | {
-      status: 'loaded';
-      decoded: DecodedExrImage;
-    }
-  | {
-      status: 'failed';
-      error: unknown;
-    };
-
-interface OrderedPathLoadGroup {
-  reservedLoads: ReservedPathLoad[];
-  results: Array<OrderedPathLoadResult | null>;
+  pendingIds: Set<string>;
+  ready: Map<number, {
+    reservation: PendingOpenedImageReservation;
+    input: LocalLoad;
+    result: LoadResult;
+  }>;
   nextCommitIndex: number;
   activatedLoadedFile: boolean;
 }
@@ -262,10 +231,9 @@ export class SessionController implements Disposable {
   private readonly abortController = new AbortController();
   private readonly loadResourcesByKey = new Map<string, AsyncResource<void>>();
   private readonly downloads = new Map<symbol, DownloadByteProgress & { filename: string }>();
-  private readonly pendingOpenedImageReservationGroups = new Map<string, PendingOpenedImageReservationGroup>();
+  private readonly pendingGroups = new Set<OrderedLoadGroup>();
   private nextLoadRequestId = 1;
   private nextLoadGroupId = 1;
-  private nextPendingReservationGroupId = 1;
   private disposed = false;
 
   constructor(dependencies: SessionControllerDependencies) {
@@ -286,15 +254,10 @@ export class SessionController implements Disposable {
     }
 
     this.cancelBackgroundLoads('Foreground load superseded background work.');
-    const reservedLoads = this.reservePendingFileLoads(files, {
+    return this.enqueueOrderedLoads(files.map((file) => ({ file })), {
       priority: 'foreground',
       category: LOAD_CATEGORY_OPEN_FILES,
-      displayName: files.length === 1 ? options.displayName : undefined
-    });
-
-    return this.enqueueOrderedFileLoadGroup(reservedLoads, {
-      priority: 'foreground',
-      category: LOAD_CATEGORY_OPEN_FILES
+      displayName: options.displayName
     });
   }
 
@@ -384,16 +347,10 @@ export class SessionController implements Disposable {
       return Promise.resolve();
     }
 
-    const groupId = this.takeLoadGroupId('folder');
-    const reservedLoads = this.reservePendingFileLoads(exrFiles, {
-      priority: 'background',
-      category: LOAD_CATEGORY_FOLDER
-    });
-
-    return this.enqueueOrderedFileLoadGroup(reservedLoads, {
+    return this.enqueueOrderedLoads(exrFiles.map((file) => ({ file })), {
       priority: 'background',
       category: LOAD_CATEGORY_FOLDER,
-      groupId
+      groupId: this.takeLoadGroupId('folder')
     });
   }
 
@@ -737,55 +694,58 @@ export class SessionController implements Disposable {
     });
   }
 
-  private enqueueOrderedFileLoadGroup(
-    reservedLoads: ReservedFileLoad[],
-    options: LoadQueueOptions
+  private enqueueOrderedLoads(
+    inputs: LocalLoad[],
+    options: LoadQueueOptions & { priority: LoadQueuePriority; displayName?: string }
   ): Promise<void> {
-    if (reservedLoads.length === 0) {
-      return Promise.resolve();
-    }
-
-    const group: OrderedFileLoadGroup = {
-      reservedLoads,
-      results: reservedLoads.map(() => null),
+    const reservations = this.reservePendingLoads(inputs, options.displayName);
+    const group: OrderedLoadGroup = {
+      priority: options.priority,
+      pendingIds: new Set(reservations.map((reservation) => reservation.id)),
+      ready: new Map(),
       nextCommitIndex: 0,
       activatedLoadedFile: false
     };
+    this.pendingGroups.add(group);
+    this.core.dispatch({ type: 'pendingOpenedImagesReserved', reservations });
 
-    const promises = reservedLoads.map((load, index) => {
-      return this.enqueueLoadTask(async (signal) => {
+    // Each queued task captures only its own source and reservation.
+    const promises: Promise<void>[] = [];
+    for (const [index, input] of inputs.entries()) {
+      const reservation = reservations[index];
+      promises.push(this.enqueueLoadTask(async (signal) => {
         this.throwIfStopped(signal);
+        if (!this.pendingGroups.has(group)) {
+          return;
+        }
+        const decodeOptions = {
+          reservationReason: resolveDecodeReservationReason(options),
+          sessionId: reservation.id
+        };
+        let result: LoadResult;
         try {
-          const decoded = await this.decodeFile(load.file, signal, {
-            reservationReason: resolveDecodeReservationReason(options),
-            sessionId: load.reservation.id
-          });
-          this.throwIfStopped(signal);
-          group.results[index] = {
-            status: 'loaded',
-            decoded
-          };
+          const decoded = 'file' in input
+            ? await this.decodeFile(input.file, signal, decodeOptions)
+            : await this.decodePathEntry(input.entry, signal, decodeOptions);
+          result = { status: 'loaded', decoded };
         } catch (error) {
-          if (isAbortError(error)) {
-            throw error;
-          }
-
-          this.throwIfStopped(signal);
-          group.results[index] = {
-            status: 'failed',
-            error
-          };
+          result = isAbortError(error) ? { status: 'aborted' } : { status: 'failed', error };
         }
 
-        this.commitReadyOrderedFileLoads(group);
+        this.throwIfStopped(signal);
+        if (!this.pendingGroups.has(group)) {
+          return;
+        }
+        group.ready.set(index, { reservation, input, result });
+        this.commitReadyLoads(group);
       }, {
         ...options,
-        sessionId: load.reservation.id
-      }, index === 0);
-    });
+        sessionId: reservation.id
+      }, index === 0));
+    }
 
     return Promise.all(promises).then(() => undefined).finally(() => {
-      this.clearPendingOpenedImageReservations(reservedLoads.map((load) => load.reservation.id));
+      this.clearPendingGroup(group);
     });
   }
 
@@ -839,16 +799,11 @@ export class SessionController implements Disposable {
       }
     }
 
-    const reservedLoads = this.reservePendingPathLoads(dedupedEntries, {
+    await this.enqueueOrderedLoads(dedupedEntries.map((entry) => ({ entry })), {
       priority,
       category,
-      displayName: dedupedEntries.length === 1 ? options.displayName : undefined
-    });
-
-    await this.enqueueOrderedPathLoadGroup(reservedLoads, {
-      priority,
-      category,
-      groupId: options.groupId
+      groupId: options.groupId,
+      displayName: options.displayName
     });
   }
 
@@ -888,131 +843,39 @@ export class SessionController implements Disposable {
     });
   }
 
-  private enqueueOrderedPathLoadGroup(
-    reservedLoads: ReservedPathLoad[],
-    options: LoadQueueOptions
-  ): Promise<void> {
-    if (reservedLoads.length === 0) {
-      return Promise.resolve();
-    }
+  private commitReadyLoads(group: OrderedLoadGroup): void {
+    while (true) {
+      const load = group.ready.get(group.nextCommitIndex);
+      if (!load) {
+        return;
+      }
 
-    const group: OrderedPathLoadGroup = {
-      reservedLoads,
-      results: reservedLoads.map(() => null),
-      nextCommitIndex: 0,
-      activatedLoadedFile: false
-    };
-
-    const promises = reservedLoads.map((load, index) => {
-      return this.enqueueLoadTask(async (signal) => {
-        this.throwIfStopped(signal);
-        try {
-          const decoded = await this.decodePathEntry(load.entry, signal, {
-            reservationReason: resolveDecodeReservationReason(options),
-            sessionId: load.reservation.id
-          });
-          this.throwIfStopped(signal);
-          group.results[index] = {
-            status: 'loaded',
-            decoded
-          };
-        } catch (error) {
-          if (isAbortError(error)) {
-            throw error;
-          }
-
-          this.throwIfStopped(signal);
-          group.results[index] = {
-            status: 'failed',
-            error
-          };
+      // Retain only results waiting for a predecessor. A later load can stay
+      // paused for memory even after the user closes an earlier session.
+      group.ready.delete(group.nextCommitIndex);
+      group.nextCommitIndex += 1;
+      const { reservation, input, result } = load;
+      if (result.status === 'loaded') {
+        // sessionLoaded also removes this reservation from the viewer state.
+        this.applyDecodedImage(result.decoded, reservation.filename, reservation.fileSizeBytes, reservation.source, {
+          activate: !group.activatedLoadedFile,
+          sessionId: reservation.id,
+          displayName: reservation.displayNameIsCustom ? reservation.displayName : undefined
+        });
+        group.activatedLoadedFile = true;
+        group.pendingIds.delete(reservation.id);
+        if ('entry' in input) {
+          this.onPathSessionLoaded(input.entry);
         }
-
-        this.commitReadyOrderedPathLoads(group);
-      }, {
-        ...options,
-        sessionId: load.reservation.id
-      }, index === 0);
-    });
-
-    return Promise.all(promises).then(() => undefined).finally(() => {
-      this.clearPendingOpenedImageReservations(reservedLoads.map((load) => load.reservation.id));
-    });
-  }
-
-  private commitReadyOrderedFileLoads(group: OrderedFileLoadGroup): void {
-    while (group.nextCommitIndex < group.results.length) {
-      const result = group.results[group.nextCommitIndex];
-      if (!result) {
-        return;
-      }
-
-      const load = group.reservedLoads[group.nextCommitIndex];
-      group.nextCommitIndex += 1;
-      if (!load) {
         continue;
       }
 
-      if (result.status === 'loaded') {
-        this.applyDecodedImage(result.decoded, load.file.name, load.file.size, {
-          kind: 'file',
-          file: load.file
-        }, {
-          activate: !group.activatedLoadedFile,
-          sessionId: load.reservation.id,
-          displayName: load.reservation.displayNameIsCustom ? load.reservation.displayName : undefined
-        });
-        group.activatedLoadedFile = true;
-        this.clearPendingOpenedImageReservations([load.reservation.id]);
-        continue;
+      if (result.status === 'failed' && 'entry' in input) {
+        this.onPathSessionLoadFailed(input.entry, result.error);
       }
-
-      this.clearPendingOpenedImageReservations([load.reservation.id]);
-      if (!this.disposed) {
-        this.core.dispatch({
-          type: 'errorSet',
-          message: `Load failed: ${presentDesktopError(result.error, 'Load failed.').message}`
-        });
-      }
-    }
-  }
-
-  private commitReadyOrderedPathLoads(group: OrderedPathLoadGroup): void {
-    while (group.nextCommitIndex < group.results.length) {
-      const result = group.results[group.nextCommitIndex];
-      if (!result) {
-        return;
-      }
-
-      const load = group.reservedLoads[group.nextCommitIndex];
-      group.nextCommitIndex += 1;
-      if (!load) {
-        continue;
-      }
-
-      if (result.status === 'loaded') {
-        this.applyDecodedImage(result.decoded, load.entry.filename, load.entry.fileSizeBytes, {
-          kind: 'path',
-          grantId: load.entry.grantId,
-          path: load.entry.path,
-          filename: load.entry.filename,
-          fileSizeBytes: load.entry.fileSizeBytes,
-          ...(load.entry.displayPath ? { displayPath: load.entry.displayPath } : {}),
-          ...(load.entry.relativePath ? { relativePath: load.entry.relativePath } : {})
-        }, {
-          activate: !group.activatedLoadedFile,
-          sessionId: load.reservation.id,
-          displayName: load.reservation.displayNameIsCustom ? load.reservation.displayName : undefined
-        });
-        group.activatedLoadedFile = true;
-        this.onPathSessionLoaded(load.entry);
-        this.clearPendingOpenedImageReservations([load.reservation.id]);
-        continue;
-      }
-
-      this.onPathSessionLoadFailed(load.entry, result.error);
-      this.clearPendingOpenedImageReservations([load.reservation.id]);
-      if (!this.disposed) {
+      group.pendingIds.delete(reservation.id);
+      this.core.dispatch({ type: 'pendingOpenedImagesCleared', sessionIds: [reservation.id] });
+      if (result.status === 'failed' && !this.disposed) {
         this.core.dispatch({
           type: 'errorSet',
           message: `Load failed: ${presentDesktopError(result.error, 'Load failed.').message}`
@@ -1068,7 +931,11 @@ export class SessionController implements Disposable {
 
   private cancelBackgroundLoads(message: string): void {
     this.loadQueue.cancelWhere((entry) => entry.priority === 'background', message);
-    this.clearPendingOpenedImageReservationGroupsWhere((group) => group.priority === 'background');
+    for (const group of this.pendingGroups) {
+      if (group.priority === 'background') {
+        this.clearPendingGroup(group);
+      }
+    }
   }
 
   private takeLoadGroupId(prefix: string): string {
@@ -1077,172 +944,56 @@ export class SessionController implements Disposable {
     return id;
   }
 
-  private reservePendingFileLoads(
-    files: File[],
-    options: { priority: LoadQueuePriority; category: string; displayName?: string }
-  ): ReservedFileLoad[] {
-    if (files.length === 0) {
-      return [];
-    }
-
-    const customDisplayName = files.length === 1 ? normalizeSessionDisplayName(options.displayName) : null;
+  private reservePendingLoads(inputs: LocalLoad[], displayName?: string): PendingOpenedImageReservation[] {
+    const customDisplayName = inputs.length === 1 ? normalizeSessionDisplayName(displayName) : null;
     const currentState = this.core.getState();
     const existingFilenames = [
       ...currentState.sessions.map((session) => session.filename),
       ...currentState.pendingOpenedImages.map((reservation) => reservation.filename)
     ];
-    const reservedLoads = files.map((file) => {
-      const filename = file.name;
+    return inputs.map((input) => {
+      const filename = 'file' in input ? input.file.name : input.entry.filename;
       const reservation: PendingOpenedImageReservation = {
         id: this.core.issueSessionId(),
         filename,
         displayName: customDisplayName ?? buildSessionDisplayName(filename, existingFilenames),
         ...(customDisplayName ? { displayNameIsCustom: true } : {}),
-        fileSizeBytes: file.size,
-        source: {
-          kind: 'file',
-          file
-        }
+        fileSizeBytes: 'file' in input ? input.file.size : input.entry.fileSizeBytes,
+        source: 'file' in input
+          ? { kind: 'file', file: input.file }
+          : {
+              kind: 'path',
+              grantId: input.entry.grantId,
+              path: input.entry.path,
+              filename,
+              fileSizeBytes: input.entry.fileSizeBytes,
+              ...(input.entry.displayPath ? { displayPath: input.entry.displayPath } : {}),
+              ...(input.entry.relativePath ? { relativePath: input.entry.relativePath } : {})
+            }
       };
       existingFilenames.push(filename);
-      return {
-        file,
-        reservation
-      };
+      return reservation;
     });
-
-    const sessionIds = reservedLoads.map((load) => load.reservation.id);
-    const groupId = this.takePendingReservationGroupId(options.category);
-    this.pendingOpenedImageReservationGroups.set(groupId, {
-      priority: options.priority,
-      category: options.category,
-      sessionIds
-    });
-    this.core.dispatch({
-      type: 'pendingOpenedImagesReserved',
-      reservations: reservedLoads.map((load) => load.reservation)
-    });
-
-    return reservedLoads;
   }
 
-  private reservePendingPathLoads(
-    entries: DesktopFileEntry[],
-    options: { priority: LoadQueuePriority; category: string; displayName?: string }
-  ): ReservedPathLoad[] {
-    if (entries.length === 0) {
-      return [];
-    }
-
-    const customDisplayName = entries.length === 1 ? normalizeSessionDisplayName(options.displayName) : null;
-    const currentState = this.core.getState();
-    const existingFilenames = [
-      ...currentState.sessions.map((session) => session.filename),
-      ...currentState.pendingOpenedImages.map((reservation) => reservation.filename)
-    ];
-    const reservedLoads = entries.map((entry) => {
-      const filename = entry.filename;
-      const reservation: PendingOpenedImageReservation = {
-        id: this.core.issueSessionId(),
-        filename,
-        displayName: customDisplayName ?? buildSessionDisplayName(filename, existingFilenames),
-        ...(customDisplayName ? { displayNameIsCustom: true } : {}),
-        fileSizeBytes: entry.fileSizeBytes,
-        source: {
-          kind: 'path',
-          grantId: entry.grantId,
-          path: entry.path,
-          filename: entry.filename,
-          fileSizeBytes: entry.fileSizeBytes,
-          ...(entry.displayPath ? { displayPath: entry.displayPath } : {}),
-          ...(entry.relativePath ? { relativePath: entry.relativePath } : {})
-        }
-      };
-      existingFilenames.push(filename);
-      return {
-        entry,
-        reservation
-      };
-    });
-
-    const sessionIds = reservedLoads.map((load) => load.reservation.id);
-    const groupId = this.takePendingReservationGroupId(options.category);
-    this.pendingOpenedImageReservationGroups.set(groupId, {
-      priority: options.priority,
-      category: options.category,
-      sessionIds
-    });
-    this.core.dispatch({
-      type: 'pendingOpenedImagesReserved',
-      reservations: reservedLoads.map((load) => load.reservation)
-    });
-
-    return reservedLoads;
-  }
-
-  private takePendingReservationGroupId(prefix: string): string {
-    const id = `pending-${prefix}-${this.nextPendingReservationGroupId}`;
-    this.nextPendingReservationGroupId += 1;
-    return id;
-  }
-
-  private clearPendingOpenedImageReservations(sessionIds: string[]): void {
-    if (sessionIds.length === 0) {
+  private clearPendingGroup(group: OrderedLoadGroup): void {
+    if (!this.pendingGroups.delete(group)) {
       return;
     }
-
-    const removeIds = new Set(sessionIds);
-    for (const [groupId, group] of Array.from(this.pendingOpenedImageReservationGroups.entries())) {
-      const remainingSessionIds = group.sessionIds.filter((sessionId) => !removeIds.has(sessionId));
-      if (remainingSessionIds.length === group.sessionIds.length) {
-        continue;
-      }
-      if (remainingSessionIds.length === 0) {
-        this.pendingOpenedImageReservationGroups.delete(groupId);
-        continue;
-      }
-      this.pendingOpenedImageReservationGroups.set(groupId, {
-        ...group,
-        sessionIds: remainingSessionIds
-      });
-    }
-
-    this.core.dispatch({
-      type: 'pendingOpenedImagesCleared',
-      sessionIds
-    });
-  }
-
-  private clearPendingOpenedImageReservationGroupsWhere(
-    predicate: (group: PendingOpenedImageReservationGroup) => boolean
-  ): void {
-    const sessionIds: string[] = [];
-    for (const [groupId, group] of Array.from(this.pendingOpenedImageReservationGroups.entries())) {
-      if (!predicate(group)) {
-        continue;
-      }
-
-      sessionIds.push(...group.sessionIds);
-      this.pendingOpenedImageReservationGroups.delete(groupId);
-    }
-
-    if (sessionIds.length > 0) {
-      this.core.dispatch({
-        type: 'pendingOpenedImagesCleared',
-        sessionIds
-      });
+    group.ready.clear();
+    if (group.pendingIds.size > 0) {
+      this.core.dispatch({ type: 'pendingOpenedImagesCleared', sessionIds: [...group.pendingIds] });
     }
   }
 
   private clearAllPendingOpenedImageReservations(): void {
-    if (this.pendingOpenedImageReservationGroups.size === 0 && this.core.getState().pendingOpenedImages.length === 0) {
-      return;
+    for (const group of this.pendingGroups) {
+      group.ready.clear();
     }
-
-    this.pendingOpenedImageReservationGroups.clear();
-    this.core.dispatch({
-      type: 'pendingOpenedImagesCleared'
-    });
+    this.pendingGroups.clear();
+    if (this.core.getState().pendingOpenedImages.length > 0) {
+      this.core.dispatch({ type: 'pendingOpenedImagesCleared' });
+    }
   }
 
   private handlePendingDecodeAdmissionState(sessionId: string, state: DecodeAdmissionState): void {

@@ -327,7 +327,6 @@ export function sessionReducer(
         return {
           ...state,
           sessions: [],
-          pendingOpenedImages: [],
           activeSessionId: null,
           sessionState: cleared,
           interactionState: createInteractionState(cleared),
