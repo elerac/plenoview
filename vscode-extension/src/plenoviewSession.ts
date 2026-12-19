@@ -17,6 +17,7 @@ import { UriGrantStore } from './uriGrants';
 import { buildPlenoviewWebviewHtml } from './webviewHtml';
 
 type WebviewHost = vscode.WebviewPanel | { webview: vscode.Webview };
+type StartupRequest = DesktopCommandId | readonly vscode.Uri[];
 
 interface PlenoviewSessionOptions {
   context: vscode.ExtensionContext;
@@ -35,7 +36,9 @@ export class PlenoviewSession {
   private readonly onDidBecomeActive: (session: PlenoviewSession) => void;
   private readonly onDidDispose: (session: PlenoviewSession) => void;
   private readonly disposables: vscode.Disposable[] = [];
-  private ready = false;
+  private readonly startupRequests: StartupRequest[] = [];
+  private state: 'waiting' | 'opening' | 'ready' = 'waiting';
+  private disposed = false;
   private commandState: Partial<Record<DesktopCommandId, boolean>> = {};
 
   constructor(options: PlenoviewSessionOptions) {
@@ -55,11 +58,11 @@ export class PlenoviewSession {
         vscode.Uri.joinPath(this.context.extensionUri, 'media', 'plenoview')
       ]
     };
-    webview.html = await buildPlenoviewWebviewHtml(this.context, webview);
-
+    const html = await buildPlenoviewWebviewHtml(this.context, webview);
     this.disposables.push(webview.onDidReceiveMessage((message) => {
       void this.handleMessage(message);
     }));
+    webview.html = html;
 
     if ('onDidChangeViewState' in this.host) {
       this.disposables.push(this.host.onDidChangeViewState((event) => {
@@ -76,6 +79,8 @@ export class PlenoviewSession {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.startupRequests.length = 0;
     while (this.disposables.length > 0) {
       this.disposables.pop()?.dispose();
     }
@@ -87,11 +92,33 @@ export class PlenoviewSession {
   }
 
   postDesktopCommand(commandId: DesktopCommandId): void {
-    void this.host.webview.postMessage(createDesktopCommandMessage(commandId));
+    void this.postRequest(commandId);
   }
 
-  async postOpenUris(uris: readonly vscode.Uri[]): Promise<void> {
-    const entries = await this.grants.createEntries(uris);
+  postOpenUris(uris: readonly vscode.Uri[]): Promise<void> {
+    return this.postRequest(uris);
+  }
+
+  private async postRequest(request: StartupRequest): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    if (this.state !== 'ready') {
+      this.startupRequests.push(typeof request === 'string' ? request : [...request]);
+      return;
+    }
+    await this.sendRequest(request);
+  }
+
+  private async sendRequest(request: StartupRequest): Promise<void> {
+    if (typeof request === 'string') {
+      await this.host.webview.postMessage(createDesktopCommandMessage(request));
+      return;
+    }
+    const entries = await this.grants.createEntries(request);
+    if (this.disposed) {
+      return;
+    }
     if (entries.length === 0) {
       void vscode.window.showWarningMessage('No OpenEXR files found.');
       return;
@@ -104,10 +131,25 @@ export class PlenoviewSession {
       return;
     }
     if (message.type === 'ready') {
-      this.ready = true;
-      if (this.initialUris.length > 0) {
-        await this.postOpenUris(this.initialUris);
+      if (this.state === 'opening' || this.disposed) {
+        return;
       }
+      this.state = 'opening';
+      if (this.initialUris.length > 0) {
+        this.startupRequests.unshift(this.initialUris);
+      }
+      // Include requests arriving while earlier files are being resolved.
+      for (const request of this.startupRequests) {
+        try {
+          await this.sendRequest(request);
+        } catch (error) {
+          if (!this.disposed) {
+            void vscode.window.showErrorMessage(`Failed to deliver a Plenoview request: ${String(error)}`);
+          }
+        }
+      }
+      this.startupRequests.length = 0;
+      this.state = 'ready';
       return;
     }
     if (message.type === 'commandState') {
