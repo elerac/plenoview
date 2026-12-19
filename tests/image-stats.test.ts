@@ -16,6 +16,24 @@ import {
 import { MUELLER_MATRIX_ELEMENTS } from '../src/mueller';
 
 describe('display image stats', () => {
+  it('includes a partial last chunk in channel statistics and luminance ranges', async () => {
+    const layer = createLayerFromChannels({ Y: [2, Number.NaN, -4, 0, 8], A: [0, 0.5, 1, 1, 2] });
+    const args = [layer, 5, 1, createChannelMonoSelection('Y', 'A'), 'rgb'] as const;
+    let yields = 0;
+    const options = { chunkSize: 2, yieldControl: async () => { yields += 1; } };
+
+    const stats = await computeDisplaySelectionImageStatsAsync(...args, options);
+    expect(stats).toEqual(computeDisplaySelectionImageStats(...args));
+    expect(stats?.channels).toEqual([
+      createExpectedStatsChannel('Mono', -4, 1.5, 8, 4, 1, 0, 0),
+      createExpectedStatsChannel('A', 0, 0.9, 2, 5, 0, 0, 0)
+    ]);
+    expect(yields).toBe(2);
+    const range = await computeDisplaySelectionLuminanceRangeAsync(...args, options);
+    expect(range).toEqual({ min: -4, max: 8 });
+    expect(yields).toBe(4);
+  });
+
   it('tracks invalid spectral Stokes samples and signed values across chunks', async () => {
     const layer = createLayerFromChannels({
       'S0.450nm': [1, 1, 1],

@@ -1,4 +1,4 @@
-import { readChannelValue } from '../channel-storage';
+import { readChannelValue, type ChannelReadView } from '../channel-storage';
 import { selectionUsesImageAlpha, type DisplaySelection } from '../display-model';
 import {
   createDisplayPixelValues,
@@ -22,48 +22,59 @@ export function createDisplaySelectionStats(
   evaluator: DisplaySelectionEvaluator,
   selection: DisplaySelection | null
 ): {
-  accumulate: (pixelIndex: number) => void;
+  accumulateRange: (start: number, end: number) => void;
   summarize: () => StatsChannelSummary[];
 } {
   if (evaluator.kind === 'empty') {
-    return { accumulate: () => undefined, summarize: () => [] };
+    return { accumulateRange: () => undefined, summarize: () => [] };
   }
 
-  const mono = evaluator.kind === 'channelMono'
-    || evaluator.kind === 'stokesDirect'
+  if (evaluator.kind === 'channelMono' || evaluator.kind === 'channelRgb' || evaluator.kind === 'channelNormalMap') {
+    // Scan each source plane directly. Normal maps need the original values before display mapping.
+    const channels: Array<{ view: ChannelReadView | null; stats: StatsAccumulator }> = [];
+    if (evaluator.kind === 'channelMono') {
+      channels.push({ view: evaluator.channel, stats: createStatsAccumulator('Mono') });
+    } else {
+      channels.push(
+        { view: evaluator.r, stats: createStatsAccumulator('R') },
+        { view: evaluator.g, stats: createStatsAccumulator('G') }
+      );
+      if (selection?.kind !== 'channelRgb' || selection.b) {
+        channels.push({ view: evaluator.b, stats: createStatsAccumulator('B') });
+      }
+    }
+    if (selectionUsesImageAlpha(selection) && evaluator.a) {
+      channels.push({ view: evaluator.a, stats: createStatsAccumulator('A') });
+    }
+
+    return {
+      accumulateRange(start, end) {
+        for (const { view, stats } of channels) {
+          for (let pixelIndex = start; pixelIndex < end; pixelIndex += 1) {
+            accumulateStatsValue(stats, readChannelValue(view, pixelIndex));
+          }
+        }
+      },
+      summarize: () => channels.map(({ stats }) => toStatsChannelSummary(stats))
+    };
+  }
+
+  // Resolve derived components together so spectral integration runs only once per pixel.
+  const mono = evaluator.kind === 'stokesDirect'
     || evaluator.kind === 'stokesRgbLuminance'
     || evaluator.kind === 'stokesSpectralRgbLuminance'
     || (evaluator.kind === 'muellerMatrix' && !evaluator.rgb);
-  const first = createStatsAccumulator(mono ? 'Mono' : 'R');
-  const green = mono ? null : createStatsAccumulator('G');
-  const blue = mono || (selection?.kind === 'channelRgb' && !selection.b) ? null : createStatsAccumulator('B');
-  const alpha = selectionUsesImageAlpha(selection) && 'a' in evaluator && evaluator.a
-    ? createStatsAccumulator('A')
-    : null;
-  const channels = [first, green, blue, alpha].filter((channel) => channel !== null);
-
-  // Resolve all components together so spectral integration runs only once per pixel.
+  const channels = (mono ? ['Mono'] : ['R', 'G', 'B']).map(createStatsAccumulator);
   const values = createDisplayPixelValues();
   return {
-    accumulate(pixelIndex) {
-      if (evaluator.kind === 'channelNormalMap') {
-        // Stats use the source normals, before mapping them to display colors.
-        values.r = readChannelValue(evaluator.r, pixelIndex);
-        values.g = readChannelValue(evaluator.g, pixelIndex);
-        values.b = readChannelValue(evaluator.b, pixelIndex);
-        values.a = readChannelValue(evaluator.a, pixelIndex);
-      } else {
+    accumulateRange(start, end) {
+      for (let pixelIndex = start; pixelIndex < end; pixelIndex += 1) {
         readDisplaySelectionOverlayPixelValuesAtIndex(evaluator, pixelIndex, values);
-      }
-      accumulateStatsValue(first, values.r);
-      if (green) {
-        accumulateStatsValue(green, values.g);
-      }
-      if (blue) {
-        accumulateStatsValue(blue, values.b);
-      }
-      if (alpha) {
-        accumulateStatsValue(alpha, values.a);
+        accumulateStatsValue(channels[0], values.r);
+        if (!mono) {
+          accumulateStatsValue(channels[1], values.g);
+          accumulateStatsValue(channels[2], values.b);
+        }
       }
     },
     summarize: () => channels.map(toStatsChannelSummary)

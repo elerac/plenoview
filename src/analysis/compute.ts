@@ -8,44 +8,27 @@ export interface CooperativeComputeOptions {
 
 const DEFAULT_COOPERATIVE_COMPUTE_CHUNK_SIZE = 32_768;
 
-export function maybeYieldCooperativeCompute(
-  processedCount: number,
-  totalCount: number,
-  options: CooperativeComputeOptions
-): Promise<void> | null {
-  throwIfCooperativeComputeAborted(options);
+type ChunkedCompute<T> = (chunkSize: number) => Generator<void, T>;
 
-  const chunkSize = normalizeComputeChunkSize(options.chunkSize);
-  if (processedCount >= totalCount || processedCount % chunkSize !== 0) {
-    return null;
-  }
-
-  return (async () => {
-    await (options.yieldControl ?? yieldToEventLoop)();
-    throwIfCooperativeComputeAborted(options);
-  })();
-}
-
-export function throwIfCooperativeComputeAborted(options: CooperativeComputeOptions): void {
-  if (options.signal) {
-    throwIfAborted(options.signal, 'Display computation was aborted.');
-  }
-}
-
-export function selectKthFloat32(values: Float32Array, count: number, kth: number): number {
-  // An unbounded chunk runs the entire selection without yielding.
-  return selectFloat32Chunks(values, count, kth, Infinity).next().value ?? 1;
-}
-
-export async function selectKthFloat32Async(
-  values: Float32Array,
-  count: number,
-  kth: number,
-  options: CooperativeComputeOptions
-): Promise<number> {
-  const chunks = selectFloat32Chunks(values, count, kth, normalizeComputeChunkSize(options.chunkSize));
+export function runSynchronousCompute<T>(compute: ChunkedCompute<T>): T {
+  const chunks = compute(Infinity);
   while (true) {
-    throwIfCooperativeComputeAborted(options);
+    const step = chunks.next();
+    if (step.done) {
+      return step.value;
+    }
+  }
+}
+
+export async function runCooperativeCompute<T>(
+  compute: ChunkedCompute<T>,
+  options: CooperativeComputeOptions
+): Promise<T> {
+  const chunks = compute(normalizeComputeChunkSize(options.chunkSize));
+  while (true) {
+    if (options.signal) {
+      throwIfAborted(options.signal, 'Display computation was aborted.');
+    }
     const step = chunks.next();
     if (step.done) {
       return step.value;
@@ -54,7 +37,8 @@ export async function selectKthFloat32Async(
   }
 }
 
-function* selectFloat32Chunks(
+/** Partition the first count entries in place, leaving the kth smallest at its sorted index. */
+export function* selectKthFloat32Chunks(
   values: Float32Array,
   count: number,
   kth: number,
@@ -67,9 +51,19 @@ function* selectFloat32Chunks(
   let left = 0;
   let right = count - 1;
   const target = Math.min(right, Math.max(0, kth));
+  const goldenSection = (Math.sqrt(5) - 1) / 2;
 
   while (left < right) {
-    const pivot = values[Math.floor((left + right) / 2)];
+    // A fixed pivot position can land in the last column of repeating rows on every
+    // pass. Use the golden ratio to vary the two other sample positions with the span.
+    const span = right - left + 1;
+    const fraction = (span * goldenSection) % 1;
+    const offset = Math.floor(span * fraction);
+    const a = values[left + offset];
+    const b = values[Math.floor((left + right) / 2)];
+    const c = values[right - offset];
+    const pivot = Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
+
     // Group equal values together so a flat image takes just one pass.
     // The ranges before, within and after [equalStart, equalEnd) are <, = and > pivot.
     let equalStart = left;

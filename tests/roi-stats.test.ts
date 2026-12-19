@@ -4,11 +4,28 @@ import { computeDisplaySelectionRoiStats } from '../src/analysis/roi-stats';
 import {
   createChannelMonoSelection,
   createChannelRgbSelection,
+  createInterleavedLayerFromChannels,
   createLayerFromChannels,
   createStokesSelection
 } from './helpers/state-fixtures';
 
 describe('display ROI stats', () => {
+  it('scans just the selected columns of interleaved UV and alpha rows', () => {
+    const layer = createInterleavedLayerFromChannels({
+      U: [99, 1, 2, 99, 99, 3, 4, 99],
+      V: [99, 5, Number.NaN, 99, 99, -2, 0, 99],
+      A: [99, 0, 1, 99, 99, 2, Number.NEGATIVE_INFINITY, 99]
+    });
+    const stats = computeDisplaySelectionRoiStats(
+      layer, 4, 2, { x0: 1, y0: 0, x1: 2, y1: 1 }, createChannelRgbSelection('U', 'V', null, 'A')
+    );
+    expect(stats?.channels).toEqual([
+      createExpectedStatsChannel('R', 1, 2.5, 4, 4, 0, 0, 0),
+      createExpectedStatsChannel('G', -2, 1, 5, 3, 1, 0, 0),
+      createExpectedStatsChannel('A', 0, 1, 2, 3, 0, 1, 0)
+    ]);
+  });
+
   it('computes ROI stats for active RGB selections and preserves per-channel valid counts', () => {
     const layer = createLayerFromChannels({
       R: [1, 2, Number.NaN, 4],

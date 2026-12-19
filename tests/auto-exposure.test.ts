@@ -7,6 +7,7 @@ import {
 import {
   createChannelMonoSelection,
   createChannelRgbSelection,
+  createInterleavedLayerFromChannels,
   createLayerFromChannels
 } from './helpers/state-fixtures';
 
@@ -27,6 +28,57 @@ describe('display auto exposure', () => {
       });
       expect(result.scalar).toBe(expected);
     }
+  });
+
+  it('preserves both percentile tails across batches of repeated values and skipped pixels', async () => {
+    const count = 128 * 1024;
+    const selection = createChannelMonoSelection('Y');
+    for (const percentile of [1, 25, 75, 99.5, 100]) {
+      const samples = Float32Array.from({ length: count }, (_, i) => {
+        if (i % 7 === 0) return 0;
+        if (i % 13 === 0) return Number.NaN;
+        if (i % 17 === 0) return Number.POSITIVE_INFINITY;
+        const magnitude = Math.ceil((percentile > 50 ? i + 1 : count - i) / 3);
+        return i % 2 === 0 ? magnitude : -magnitude;
+      });
+      const sorted = samples.map(Math.abs).filter((v) => Number.isFinite(v) && v > 0).sort();
+      const expected = sorted[Math.floor((sorted.length - 1) * (percentile / 100))];
+      const layer = createLayerFromChannels({ Y: samples });
+      const args = [layer, 1024, 128, selection, 'rgb', percentile] as const;
+      expect(computeDisplaySelectionAutoExposure(...args).scalar).toBe(expected);
+      const result = await computeDisplaySelectionAutoExposureAsync(...args, {
+        chunkSize: 4093,
+        yieldControl: async () => undefined
+      });
+      expect(result.scalar).toBe(expected);
+    }
+  });
+
+  it('avoids a full partition pass for every column in repeated gradient rows', async () => {
+    const width = 128;
+    const height = 144;
+    const layer = createLayerFromChannels({
+      Y: Float32Array.from({ length: width * height }, (_, index) => index % width + 1)
+    });
+    let yields = 0;
+    const result = await computeDisplaySelectionAutoExposureAsync(
+      layer, width, height, createChannelMonoSelection('Y'), 'rgb', 25,
+      { chunkSize: 2048, yieldControl: async () => { yields += 1; } }
+    );
+    expect(result.scalar).toBe(32);
+    expect(yields).toBeLessThan(200);
+  });
+
+  it('uses finite components of interleaved RGB pixels and ignores alpha', () => {
+    const layer = createInterleavedLayerFromChannels({
+      R: [Number.NaN, 0, -2],
+      G: [-8, 0, Number.POSITIVE_INFINITY],
+      B: [Number.NEGATIVE_INFINITY, 0, 0],
+      A: [100, 200, 300]
+    });
+    const selection = createChannelRgbSelection('R', 'G', 'B', 'A');
+    expect(computeDisplaySelectionAutoExposure(layer, 3, 1, selection, 'rgb', 100).scalar).toBe(8);
+    expect(computeDisplaySelectionAutoExposurePreview(layer, 3, 1, selection).scalar).toBe(2);
   });
 
   it('selects the percentile of a constant image in a single partition pass', async () => {

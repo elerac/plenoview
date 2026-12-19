@@ -9,8 +9,8 @@ import {
 } from '../display/evaluator';
 import type { DecodedLayer, DisplayLuminanceRange, ImageStats, VisualizationMode } from '../types';
 import {
-  maybeYieldCooperativeCompute,
-  throwIfCooperativeComputeAborted,
+  runCooperativeCompute,
+  runSynchronousCompute,
   type CooperativeComputeOptions
 } from './compute';
 import { createDisplaySelectionStats } from './stats-accumulator';
@@ -23,42 +23,12 @@ export function computeDisplaySelectionLuminanceRange(
   visualizationMode: VisualizationMode = 'rgb',
   stokesOptions: DisplayEvaluationOptions = {}
 ): DisplayLuminanceRange | null {
-  const displaySize = resolveDisplayImageSize(width, height, selection);
-  const pixelCount = displaySize.width * displaySize.height;
-  const evaluator = resolveDisplaySelectionEvaluator(layer, selection, visualizationMode, {
-    ...stokesOptions,
-    sourceWidth: width,
-    sourceHeight: height
-  });
-  const values = createDisplayPixelValues();
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  let finiteCount = 0;
-
-  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    readDisplaySelectionPixelValuesAtIndex(evaluator, pixelIndex, values);
-    const luminance = computeRec709Luminance(values.r, values.g, values.b);
-    if (!Number.isFinite(luminance)) {
-      continue;
-    }
-
-    finiteCount += 1;
-    if (luminance < min) {
-      min = luminance;
-    }
-    if (luminance > max) {
-      max = luminance;
-    }
-  }
-
-  if (finiteCount === 0) {
-    return null;
-  }
-
-  return { min, max };
+  return runSynchronousCompute((chunkSize) => computeLuminanceRangeChunks(
+    layer, width, height, selection, visualizationMode, stokesOptions, chunkSize
+  ));
 }
 
-export async function computeDisplaySelectionLuminanceRangeAsync(
+export function computeDisplaySelectionLuminanceRangeAsync(
   layer: DecodedLayer,
   width: number,
   height: number,
@@ -66,7 +36,20 @@ export async function computeDisplaySelectionLuminanceRangeAsync(
   visualizationMode: VisualizationMode = 'rgb',
   options: CooperativeComputeOptions & DisplayEvaluationOptions = {}
 ): Promise<DisplayLuminanceRange | null> {
-  throwIfCooperativeComputeAborted(options);
+  return runCooperativeCompute((chunkSize) => computeLuminanceRangeChunks(
+    layer, width, height, selection, visualizationMode, options, chunkSize
+  ), options);
+}
+
+function* computeLuminanceRangeChunks(
+  layer: DecodedLayer,
+  width: number,
+  height: number,
+  selection: DisplaySelection | null,
+  visualizationMode: VisualizationMode,
+  options: DisplayEvaluationOptions,
+  chunkSize: number
+): Generator<void, DisplayLuminanceRange | null> {
   const displaySize = resolveDisplayImageSize(width, height, selection);
   const pixelCount = displaySize.width * displaySize.height;
   const evaluator = resolveDisplaySelectionEvaluator(layer, selection, visualizationMode, {
@@ -79,10 +62,17 @@ export async function computeDisplaySelectionLuminanceRangeAsync(
   let max = Number.NEGATIVE_INFINITY;
   let finiteCount = 0;
 
-  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    readDisplaySelectionPixelValuesAtIndex(evaluator, pixelIndex, values);
-    const luminance = computeRec709Luminance(values.r, values.g, values.b);
-    if (Number.isFinite(luminance)) {
+  for (let start = 0; start < pixelCount; start += chunkSize) {
+    if (start > 0) {
+      yield;
+    }
+    const end = Math.min(start + chunkSize, pixelCount);
+    for (let pixelIndex = start; pixelIndex < end; pixelIndex += 1) {
+      readDisplaySelectionPixelValuesAtIndex(evaluator, pixelIndex, values);
+      const luminance = computeRec709Luminance(values.r, values.g, values.b);
+      if (!Number.isFinite(luminance)) {
+        continue;
+      }
       finiteCount += 1;
       if (luminance < min) {
         min = luminance;
@@ -90,11 +80,6 @@ export async function computeDisplaySelectionLuminanceRangeAsync(
       if (luminance > max) {
         max = luminance;
       }
-    }
-
-    const yieldPromise = maybeYieldCooperativeCompute(pixelIndex + 1, pixelCount, options);
-    if (yieldPromise) {
-      await yieldPromise;
     }
   }
 
@@ -113,32 +98,12 @@ export function computeDisplaySelectionImageStats(
   visualizationMode: VisualizationMode = 'rgb',
   stokesOptions: DisplayEvaluationOptions = {}
 ): ImageStats | null {
-  const displaySize = resolveDisplayImageSize(width, height, selection);
-  const pixelCount = Math.max(0, displaySize.width * displaySize.height);
-  if (pixelCount === 0) {
-    return null;
-  }
-
-  const evaluator = resolveDisplaySelectionEvaluator(layer, selection, visualizationMode, {
-    ...stokesOptions,
-    sourceWidth: width,
-    sourceHeight: height
-  });
-  const stats = createDisplaySelectionStats(evaluator, selection);
-
-  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    stats.accumulate(pixelIndex);
-  }
-
-  return {
-    width: displaySize.width,
-    height: displaySize.height,
-    pixelCount,
-    channels: stats.summarize()
-  };
+  return runSynchronousCompute((chunkSize) => computeImageStatsChunks(
+    layer, width, height, selection, visualizationMode, stokesOptions, chunkSize
+  ));
 }
 
-export async function computeDisplaySelectionImageStatsAsync(
+export function computeDisplaySelectionImageStatsAsync(
   layer: DecodedLayer,
   width: number,
   height: number,
@@ -146,7 +111,20 @@ export async function computeDisplaySelectionImageStatsAsync(
   visualizationMode: VisualizationMode = 'rgb',
   options: CooperativeComputeOptions & DisplayEvaluationOptions = {}
 ): Promise<ImageStats | null> {
-  throwIfCooperativeComputeAborted(options);
+  return runCooperativeCompute((chunkSize) => computeImageStatsChunks(
+    layer, width, height, selection, visualizationMode, options, chunkSize
+  ), options);
+}
+
+function* computeImageStatsChunks(
+  layer: DecodedLayer,
+  width: number,
+  height: number,
+  selection: DisplaySelection | null,
+  visualizationMode: VisualizationMode,
+  options: DisplayEvaluationOptions,
+  chunkSize: number
+): Generator<void, ImageStats | null> {
   const displaySize = resolveDisplayImageSize(width, height, selection);
   const pixelCount = Math.max(0, displaySize.width * displaySize.height);
   if (pixelCount === 0) {
@@ -160,13 +138,11 @@ export async function computeDisplaySelectionImageStatsAsync(
   });
   const stats = createDisplaySelectionStats(evaluator, selection);
 
-  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    stats.accumulate(pixelIndex);
-
-    const yieldPromise = maybeYieldCooperativeCompute(pixelIndex + 1, pixelCount, options);
-    if (yieldPromise) {
-      await yieldPromise;
+  for (let start = 0; start < pixelCount; start += chunkSize) {
+    if (start > 0) {
+      yield;
     }
+    stats.accumulateRange(start, Math.min(start + chunkSize, pixelCount));
   }
 
   return {

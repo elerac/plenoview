@@ -30,9 +30,7 @@ export function computeDisplaySelectionRoiStats(
 
   for (let iy = clampedRoi.y0; iy <= clampedRoi.y1; iy += 1) {
     const rowOffset = iy * displaySize.width;
-    for (let ix = clampedRoi.x0; ix <= clampedRoi.x1; ix += 1) {
-      stats.accumulate(rowOffset + ix);
-    }
+    stats.accumulateRange(rowOffset + clampedRoi.x0, rowOffset + clampedRoi.x1 + 1);
   }
 
   return {
