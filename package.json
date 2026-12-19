@@ -18,6 +18,7 @@
     "capture:project-page": "npm run build:e2e && node scripts/capture-project-page-screenshots.mjs",
     "lint": "eslint src tests e2e playwright.config.ts vite.config.ts vitest.config.ts --max-warnings=0",
     "preview": "vite preview",
+    "bench": "vitest bench --run tests/image-processing.bench.ts",
     "test": "vitest run --dir tests",
     "test:coverage": "vitest run --coverage --dir tests",
     "test:watch": "vitest --dir tests",
