@@ -53,10 +53,11 @@ pub enum ExportSaveStatus {
     Cancelled,
 }
 
-#[derive(Default)]
 pub struct DesktopState {
     grants: Mutex<GrantRegistry>,
-    initial_open_paths: Mutex<Vec<String>>,
+    // Some holds launch requests in arrival order. None means the webview
+    // has installed its listener and new requests can be emitted directly.
+    initial_open_paths: Mutex<Option<Vec<Vec<String>>>>,
     recents: Mutex<RecentStore>,
 }
 
@@ -64,9 +65,26 @@ impl DesktopState {
     pub fn with_initial_open_paths(paths: Vec<String>) -> Self {
         Self {
             grants: Mutex::new(GrantRegistry::default()),
-            initial_open_paths: Mutex::new(paths),
+            initial_open_paths: Mutex::new(Some(vec![paths])),
             recents: Mutex::new(RecentStore::default()),
         }
+    }
+
+    fn queue_or_resolve_open_paths(
+        &self,
+        paths: Vec<String>,
+    ) -> DesktopResult<Vec<DesktopFileEntry>> {
+        {
+            let mut pending = self
+                .initial_open_paths
+                .lock()
+                .map_err(|_| DesktopError::io("Failed to queue desktop open paths."))?;
+            if let Some(batches) = pending.as_mut() {
+                batches.push(paths);
+                return Ok(Vec::new());
+            }
+        }
+        resolve_paths(paths, self)
     }
 }
 
@@ -161,24 +179,45 @@ pub fn emit_open_paths(app: &AppHandle, paths: Vec<String>, event_name: &str) {
         let _ = window.set_focus();
     }
     let state = app.state::<DesktopState>();
-    if let Ok(entries) = resolve_paths(paths, &state) {
-        if !entries.is_empty() {
-            let _ = app.emit(event_name, entries);
+    match state.queue_or_resolve_open_paths(paths) {
+        Ok(entries) if !entries.is_empty() => {
+            if let Err(error) = app.emit(event_name, entries) {
+                eprintln!("Failed to deliver desktop open request: {error}");
+            }
         }
+        Ok(_) => {}
+        Err(error) => eprintln!("Failed to open desktop files: {error}"),
     }
 }
 
-pub fn take_initial_open_entries(
-    state: &tauri::State<'_, DesktopState>,
-) -> DesktopResult<Vec<DesktopFileEntry>> {
-    let paths = {
-        let mut paths = state
-            .initial_open_paths
-            .lock()
-            .map_err(|_| DesktopError::io("Failed to read initial open paths."))?;
-        std::mem::take(&mut *paths)
-    };
-    resolve_paths(paths, state)
+pub fn take_initial_open_entries(state: &DesktopState) -> DesktopResult<Vec<DesktopFileEntry>> {
+    // Switch to live delivery even when the initial queue is empty or a file
+    // has disappeared. Do filesystem work after releasing the queue lock.
+    let batches = state
+        .initial_open_paths
+        .lock()
+        .map_err(|_| DesktopError::io("Failed to read initial open paths."))?
+        .take()
+        .unwrap_or_default();
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    let mut first_error = None;
+    for paths in batches {
+        let start = entries.len();
+        for path in paths {
+            if let Err(error) = append_path_entries(&path, &mut entries, &mut seen) {
+                first_error.get_or_insert(error);
+            }
+        }
+        sort_file_entries(&mut entries[start..]);
+    }
+    if let Some(error) = first_error {
+        if entries.is_empty() {
+            return Err(error);
+        }
+        eprintln!("Skipped invalid desktop open request: {error}");
+    }
+    register_entries(entries, state)
 }
 
 pub fn open_exr_files_dialog(
@@ -215,36 +254,45 @@ pub fn open_exr_folder_dialog(
 
 pub fn resolve_paths(
     paths: Vec<String>,
-    state: &tauri::State<'_, DesktopState>,
+    state: &DesktopState,
 ) -> DesktopResult<Vec<DesktopFileEntry>> {
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     for raw_path in paths {
-        let path = normalize_input_path(&raw_path)?;
-        if path.is_dir() {
-            for entry in list_folder_entries(&path)? {
-                if seen.insert(entry.path.clone()) {
-                    entries.push(entry);
-                }
-            }
-            continue;
-        }
-        if !path.exists() {
-            return Err(DesktopError::not_found("File does not exist."));
-        }
-        if !path.is_file() {
-            return Err(DesktopError::not_file("Path is not a file."));
-        }
-        if !is_exr_path(&path) {
-            return Err(DesktopError::not_exr("File is not an OpenEXR .exr file."));
-        }
-        let entry = build_file_entry(&path, None)?;
-        if seen.insert(entry.path.clone()) {
-            entries.push(entry);
-        }
+        append_path_entries(&raw_path, &mut entries, &mut seen)?;
     }
     sort_file_entries(&mut entries);
     register_entries(entries, state)
+}
+
+fn append_path_entries(
+    raw_path: &str,
+    entries: &mut Vec<FileEntry>,
+    seen: &mut HashSet<PathBuf>,
+) -> DesktopResult<()> {
+    let path = normalize_input_path(raw_path)?;
+    if path.is_dir() {
+        for entry in list_folder_entries(&path)? {
+            if seen.insert(entry.path.clone()) {
+                entries.push(entry);
+            }
+        }
+        return Ok(());
+    }
+    if !path.exists() {
+        return Err(DesktopError::not_found("File does not exist."));
+    }
+    if !path.is_file() {
+        return Err(DesktopError::not_file("Path is not a file."));
+    }
+    if !is_exr_path(&path) {
+        return Err(DesktopError::not_exr("File is not an OpenEXR .exr file."));
+    }
+    let entry = build_file_entry(&path, None)?;
+    if seen.insert(entry.path.clone()) {
+        entries.push(entry);
+    }
+    Ok(())
 }
 
 pub fn list_folder(
@@ -454,7 +502,7 @@ fn normalize_input_path_os(raw_path: OsString) -> DesktopResult<PathBuf> {
 
 fn register_entries(
     entries: Vec<FileEntry>,
-    state: &tauri::State<'_, DesktopState>,
+    state: &DesktopState,
 ) -> DesktopResult<Vec<DesktopFileEntry>> {
     let mut grants = state
         .grants
@@ -807,6 +855,88 @@ mod tests {
     fn write_exr(path: &Path, size: usize) {
         let mut file = fs::File::create(path).unwrap();
         file.write_all(&vec![0; size]).unwrap();
+    }
+
+    #[test]
+    fn startup_opens_cli_then_pending_batches_once_and_deduplicates_paths() {
+        let dir = tempdir().unwrap();
+        for name in ["z.exr", "b.exr", "c.exr", "a.exr"] {
+            write_exr(&dir.path().join(name), 8);
+        }
+        let path = |name: &str| path_to_string(dir.path().join(name));
+        let cli = collect_exr_open_paths([path("z.exr")]);
+        let state = DesktopState::with_initial_open_paths(cli);
+        let duplicate = tauri::Url::from_file_path(dir.path().join("z.exr")).unwrap();
+        for batch in [
+            vec![path("c.exr"), duplicate.to_string(), path("b.exr")],
+            vec![path("a.exr")],
+        ] {
+            assert!(state.queue_or_resolve_open_paths(batch).unwrap().is_empty());
+        }
+
+        let entries = take_initial_open_entries(&state).unwrap();
+        let names: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.filename.as_str())
+            .collect();
+        assert_eq!(names, ["z.exr", "b.exr", "c.exr", "a.exr"]);
+        assert!(take_initial_open_entries(&state).unwrap().is_empty());
+
+        let reopened = state
+            .queue_or_resolve_open_paths(vec![path("z.exr")])
+            .unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].grant_id, entries[0].grant_id);
+    }
+
+    #[test]
+    fn a_missing_startup_file_does_not_drop_valid_files_or_block_later_opens() {
+        let dir = tempdir().unwrap();
+        let valid = dir.path().join("valid.exr");
+        write_exr(&valid, 8);
+        let missing = path_to_string(dir.path().join("missing.exr"));
+        let state = DesktopState::with_initial_open_paths(Vec::new());
+        state
+            .queue_or_resolve_open_paths(vec![missing.clone(), path_to_string(&valid)])
+            .unwrap();
+        let entries = take_initial_open_entries(&state).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].filename, "valid.exr");
+
+        let state = DesktopState::with_initial_open_paths(vec![missing]);
+        assert_eq!(
+            take_initial_open_entries(&state).unwrap_err().code,
+            DesktopErrorCode::NotFound
+        );
+        assert_eq!(
+            state
+                .queue_or_resolve_open_paths(vec![path_to_string(valid)])
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn open_racing_an_empty_startup_handshake_is_delivered_exactly_once() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("race.exr");
+        write_exr(&file, 8);
+        let state = DesktopState::with_initial_open_paths(Vec::new());
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let incoming = scope.spawn(|| {
+                barrier.wait();
+                state
+                    .queue_or_resolve_open_paths(vec![path_to_string(file)])
+                    .unwrap()
+            });
+            barrier.wait();
+            let initial = take_initial_open_entries(&state).unwrap();
+            let live = incoming.join().unwrap();
+            assert_eq!(initial.len() + live.len(), 1);
+        });
+        assert!(take_initial_open_entries(&state).unwrap().is_empty());
     }
 
     #[test]
