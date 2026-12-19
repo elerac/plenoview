@@ -138,22 +138,22 @@ describe('gl image renderer', () => {
   it('compiles panorama modes independently and shares the radiance bake program', () => {
     const { renderer, gl } = createHarness({ floatAccumulationSupported: true });
     const state = createPanoramaState();
-    expect(gl.createProgram).toHaveBeenCalledTimes(3);
+    expect(gl.createProgram).toHaveBeenCalledTimes(1);
 
     renderer.render(state);
-    expect(gl.createProgram).toHaveBeenCalledTimes(4);
+    expect(gl.createProgram).toHaveBeenCalledTimes(2);
     const lightingState = { ...state, panoramaDisplayMode: 'environmentLighting' as const };
     renderer.render(lightingState);
-    expect(gl.createProgram).toHaveBeenCalledTimes(6);
+    expect(gl.createProgram).toHaveBeenCalledTimes(5);
     renderer.render({ ...lightingState, panoramaLightingMethod: 'pathTracing' });
-    expect(gl.createProgram).toHaveBeenCalledTimes(6);
+    expect(gl.createProgram).toHaveBeenCalledTimes(5);
 
     renderer.render(state);
     renderer.render(lightingState);
     renderer.render({ ...lightingState, panoramaLightingMethod: 'pathTracing' });
-    expect(gl.createProgram).toHaveBeenCalledTimes(6);
+    expect(gl.createProgram).toHaveBeenCalledTimes(5);
     renderer.dispose();
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(6);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(5);
   });
 
   it('requests lighting and radiance compilation together and disposes pending programs', () => {
@@ -162,10 +162,10 @@ describe('gl image renderer', () => {
     const state = createPanoramaState({ panoramaDisplayMode: 'environmentLighting' });
 
     expect(renderer.render(state)).toBe(true);
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(3);
     expect(gl.drawArrays).not.toHaveBeenCalled();
     renderer.dispose();
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(5);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(3);
     expect(gl.deleteShader).toHaveBeenCalledTimes(4);
   });
 
@@ -181,7 +181,7 @@ describe('gl image renderer', () => {
 
     renderer.render(state);
     const polarizedProgram = programs.get('pathTracing', true, { accumulationOnly: true })!.program;
-    expect(gl.createProgram).toHaveBeenCalledTimes(4);
+    expect(gl.createProgram).toHaveBeenCalledTimes(3);
     expect(compiledVariants()).toEqual([expect.stringContaining('#define PATH_TRACING_POLARIZED_ENVIRONMENT true')]);
 
     renderer.ensureLayerChannelsResident('scalar', 0, 1, 1, scalarLayer, ['R', 'G', 'B']);
@@ -189,8 +189,8 @@ describe('gl image renderer', () => {
     renderer.render(state);
     const scalarProgram = programs.get('pathTracing', false)!.program;
     expect(scalarProgram).not.toBe(polarizedProgram);
-    // Three shared programs, both path variants, and the scalar radiance bake.
-    expect(gl.createProgram).toHaveBeenCalledTimes(6);
+    // The image and present programs, both path variants, and the scalar radiance bake.
+    expect(gl.createProgram).toHaveBeenCalledTimes(5);
     expect(compiledVariants()).toEqual([
       expect.stringContaining('#define PATH_TRACING_POLARIZED_ENVIRONMENT true'),
       expect.stringContaining('#define PATH_TRACING_POLARIZED_ENVIRONMENT false')
@@ -209,10 +209,10 @@ describe('gl image renderer', () => {
       expect(vi.mocked(gl.useProgram).mock.calls.some(([used]) => used === scalarProgram)).toBe(true);
       expect(vi.mocked(gl.useProgram).mock.calls.some(([used]) => used === polarizedProgram)).toBe(false);
     }
-    expect(gl.createProgram).toHaveBeenCalledTimes(6);
+    expect(gl.createProgram).toHaveBeenCalledTimes(5);
     expect(compiledVariants()).toHaveLength(2);
     renderer.dispose();
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(6);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(5);
   });
 
   it('prepares only the captured polarized variant when another source becomes active during compilation', async () => {
@@ -222,7 +222,7 @@ describe('gl image renderer', () => {
     try {
       let prepared = false;
       const preparation = renderer.preparePanoramaPrograms(state).then(() => { prepared = true; });
-      expect(gl.createProgram).toHaveBeenCalledTimes(4);
+      expect(gl.createProgram).toHaveBeenCalledTimes(3);
       expect(gl.drawArrays).not.toHaveBeenCalled();
 
       // Another pane may rebind the shared renderer while export awaits its shader.
@@ -232,21 +232,21 @@ describe('gl image renderer', () => {
       expect(getRendererState(renderer).activePolarizedEnvironment).toBeNull();
       await vi.advanceTimersByTimeAsync(16);
       expect(prepared).toBe(false);
-      expect(gl.createProgram).toHaveBeenCalledTimes(4);
+      expect(gl.createProgram).toHaveBeenCalledTimes(3);
 
       parallelCompilation.complete = true;
       await vi.advanceTimersByTimeAsync(16);
       await preparation;
       expect(prepared).toBe(true);
       // No scalar path or radiance bake was requested by the pending preparation.
-      expect(gl.createProgram).toHaveBeenCalledTimes(4);
+      expect(gl.createProgram).toHaveBeenCalledTimes(3);
 
       renderer.setDisplaySelectionBindings('penvmap', 0, 2, 3, buildDisplaySourceBinding(layer, state.displaySelection));
       parallelCompilation.complete = false;
       renderer.render(state);
       expect(gl.drawArrays).toHaveBeenCalled();
       expect(getRendererState(renderer).preparingPanorama).toBe(false);
-      expect(gl.createProgram).toHaveBeenCalledTimes(4);
+      expect(gl.createProgram).toHaveBeenCalledTimes(3);
     } finally {
       renderer.dispose();
       vi.useRealTimers();
@@ -260,13 +260,13 @@ describe('gl image renderer', () => {
     const fast = cache.get('pathTracing', true, { accumulationOnly: true })!;
     const plastic = { ...state, environmentSphereMaterial: { ...state.environmentSphereMaterial!, type: 'pplastic' as const } };
     renderer.render(plastic);
-    expect(gl.createProgram).toHaveBeenCalledTimes(4);
+    expect(gl.createProgram).toHaveBeenCalledTimes(3);
     renderer.render({ ...plastic, environmentSphereMaterial: { ...plastic.environmentSphereMaterial, type: 'roughplastic' } });
     const legacy = cache.get('pathTracing', true, { accumulationOnly: true, depolarizingSphere: true })!;
     expect(legacy.program).not.toBe(fast.program);
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(4);
     renderer.render(state);
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(4);
     const sources = vi.mocked(gl.shaderSource).mock.calls.map(call => call[1]);
     expect(sources.some(source => source.includes('#define PATH_TRACING_DEPOLARIZING_SPHERE false'))).toBe(true);
     expect(sources.some(source => source.includes('#define PATH_TRACING_DEPOLARIZING_SPHERE true'))).toBe(true);
@@ -283,7 +283,7 @@ describe('gl image renderer', () => {
     expect(renderer.render(state)).toBe(true);
     expect(getRendererState(renderer).pathTracingFloatAccumulationSupported).toBe(false);
     expect(gl.drawArrays).not.toHaveBeenCalled();
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(4);
     const sources = vi.mocked(gl.shaderSource).mock.calls.map(call => call[1])
       .filter(source => source.includes('#define PATH_TRACING_POLARIZED_ENVIRONMENT'));
     expect(sources[0]).toContain('#define PATH_TRACING_ACCUMULATE_ONLY');
@@ -387,7 +387,7 @@ describe('gl image renderer', () => {
     renderer.render(state);
     expect(panoramaCompilations()).toBe(1);
     renderer.dispose();
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(4);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(2);
   });
 
   it('uploads only the channels required by the active selection and only uploads newly required channels later', () => {
@@ -834,7 +834,7 @@ describe('gl image renderer', () => {
     renderer.dispose();
 
     expect(gl.deleteTexture).toHaveBeenCalledTimes(3);
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(3);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(1);
     expect(gl.deleteVertexArray).toHaveBeenCalledTimes(1);
   });
 
@@ -989,7 +989,10 @@ describe('gl image renderer', () => {
     );
     renderer.resize(320, 180);
 
+    expect(gl.createProgram).toHaveBeenCalledTimes(1);
     renderer.render(state);
+    renderer.render(state);
+    expect(gl.createProgram).toHaveBeenCalledTimes(2);
 
     expect(gl.clear).toHaveBeenCalledWith(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     expect(gl.enable).toHaveBeenCalledWith(gl.DEPTH_TEST);

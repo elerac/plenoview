@@ -2,6 +2,7 @@ import fragmentShaderSource from '../shaders/exr-image.frag.glsl?raw';
 import vertexShaderSource from '../shaders/depth-cloud.vert.glsl?raw';
 import type { DepthUniforms, ProgramBundle } from './types';
 import {
+  configureDepthProgramSamplers,
   createProgram,
   getCommonUniforms,
   getRequiredUniformLocation
@@ -9,6 +10,7 @@ import {
 
 export function createDepthProgram(gl: WebGL2RenderingContext): ProgramBundle<DepthUniforms> {
   const program = createProgram(gl, vertexShaderSource, createDepthFragmentShaderSource());
+  configureDepthProgramSamplers(gl, program);
   return {
     program,
     uniforms: {

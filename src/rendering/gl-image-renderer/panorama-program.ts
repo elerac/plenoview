@@ -7,7 +7,7 @@ import { COLORMAP_TEXTURE_UNIT, PATH_TRACING_ACCUMULATION_TEXTURE_UNIT, PATH_TRA
 import { createPendingProgram, type PendingProgram } from './pending-program';
 import type { PanoramaProgramKind } from './panorama-shader-source';
 import { getCommonUniforms, getRequiredUniformLocation } from './program-utils';
-import type { PanoramaUniforms, ProgramBundle } from './types';
+import type { PanoramaUniforms, PathTracingPresentUniforms, ProgramBundle } from './types';
 
 export const ENVIRONMENT_RADIANCE_TEXTURE_UNIT = 15;
 type ProgramKind = PanoramaProgramKind | 'radiance';
@@ -30,13 +30,15 @@ export async function preloadPanoramaShaders(): Promise<void> {
 /** Only requested modes compile. Polling never asks the driver to wait for a link. */
 export class PanoramaPrograms {
   private readonly entries = new Map<string, ProgramEntry>();
+  private pendingPresent: PendingProgram | null = null;
+  private present: ProgramBundle<PathTracingPresentUniforms> | null = null;
   private loadingSources = false;
   private sourceError: Error | null = null;
   private disposed = false;
 
   constructor(private readonly gl: WebGL2RenderingContext) {}
 
-  get(kind: ProgramKind, polarized = false, options: PathTracingProgramOptions = {}): ProgramBundle<PanoramaUniforms> | null {
+  private getSources(): typeof shaderSources {
     if (this.disposed) throw new Error('Renderer has been disposed.');
     if (!shaderSources) {
       if (this.sourceError) throw this.sourceError;
@@ -47,9 +49,23 @@ export class PanoramaPrograms {
         });
       }
       // The render loop already polls pending links and can leave panorama at any time.
-      return null;
+      return undefined;
     }
+    return shaderSources;
+  }
 
+  getPresent(): ProgramBundle<PathTracingPresentUniforms> | null {
+    const sources = this.getSources();
+    if (!sources || this.present) return this.present;
+    this.pendingPresent ??= createPendingProgram(this.gl, vertexSource, sources.createPathTracingPresentFragmentSource());
+    const program = this.pendingPresent.poll();
+    if (program) this.present = sources.resolvePathTracingPresentProgram(this.gl, program);
+    return this.present;
+  }
+
+  get(kind: ProgramKind, polarized = false, options: PathTracingProgramOptions = {}): ProgramBundle<PanoramaUniforms> | null {
+    const sources = this.getSources();
+    if (!sources) return null;
     const depolarizingSphere = Boolean(options.depolarizingSphere);
     const accumulationOnly = Boolean(options.accumulationOnly);
     const key = kind === 'pathTracing' && polarized
@@ -58,8 +74,8 @@ export class PanoramaPrograms {
     if (!entry) {
       entry = {
         pending: createPendingProgram(this.gl, vertexSource, kind === 'radiance'
-          ? shaderSources.environmentRadianceFragmentSource
-          : shaderSources.createPanoramaFragmentSource(kind, polarized, polarized ? depolarizingSphere : undefined,
+          ? sources.environmentRadianceFragmentSource
+          : sources.createPanoramaFragmentSource(kind, polarized, polarized ? depolarizingSphere : undefined,
             polarized && accumulationOnly)),
         bundle: null
       };
@@ -72,15 +88,16 @@ export class PanoramaPrograms {
     return entry.bundle;
   }
 
-  async prepare(state: ViewerRenderState, signal?: AbortSignal, polarized = false, accumulationOnly = false): Promise<void> {
+  async prepare(state: ViewerRenderState, signal?: AbortSignal, polarized = false, useAccumulation = false): Promise<void> {
     if (state.viewerMode !== 'panorama') return;
     const kind = resolvePanoramaProgramKind(state);
     const depolarizingSphere = normalizeEnvironmentSphereMaterial(state.environmentSphereMaterial).type === 'roughplastic';
     for (;;) {
       signal?.throwIfAborted();
-      const program = this.get(kind, polarized, { depolarizingSphere, accumulationOnly });
+      const program = this.get(kind, polarized, { depolarizingSphere, accumulationOnly: useAccumulation });
       const radiance = kind === 'image' || (kind === 'pathTracing' && polarized) || this.get('radiance');
-      if (program && radiance) return;
+      const present = kind !== 'pathTracing' || !useAccumulation || this.getPresent();
+      if (program && radiance && present) return;
       await new Promise<void>((resolve) => setTimeout(resolve, 16));
     }
   }
@@ -88,6 +105,9 @@ export class PanoramaPrograms {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingPresent?.dispose();
+    this.pendingPresent = null;
+    this.present = null;
     for (const entry of this.entries.values()) entry.pending.dispose();
     this.entries.clear();
   }

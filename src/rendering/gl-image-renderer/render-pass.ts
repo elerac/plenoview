@@ -21,6 +21,7 @@ import { normalizePathTracingMaxSamples } from '../../path-tracing-settings';
 import { normalizeEnvironmentSphereMaterial } from '../../environment-sphere-material';
 import { MITSUBA_SILVER_ETA, MITSUBA_SILVER_K } from '../../silver-ior';
 import { restoreDisplaySelectionTextures } from './texture-store';
+import { createDepthProgram } from './depth-program';
 import { ROUGH_PLASTIC_TRANSMITTANCE_TEXTURE_UNIT } from './roughplastic-transmittance-texture';
 import {
   clampDepthZoom,
@@ -53,6 +54,7 @@ import type {
   CommonUniforms,
   GlImageRendererState,
   PanoramaUniforms,
+  PathTracingPresentUniforms,
   ProgramBundle,
   RenderBackgroundMode,
   RenderPassOptions
@@ -174,17 +176,20 @@ export function renderPanoramaPass(
   const kind = resolvePanoramaProgramKind(viewerState);
   const polarizedSource = kind === 'pathTracing' ? state.activePolarizedEnvironment : null;
   const material = normalizeEnvironmentSphereMaterial(viewerState.environmentSphereMaterial);
+  const progressive = kind === 'pathTracing' && Boolean(target) && state.pathTracingFloatAccumulationSupported;
   const program = state.panoramaPrograms.get(kind, Boolean(polarizedSource), {
     depolarizingSphere: material.type === 'roughplastic',
-    accumulationOnly: Boolean(target && state.pathTracingFloatAccumulationSupported)
+    accumulationOnly: progressive
   });
   const radianceProgram = kind === 'image' || polarizedSource ? null : state.panoramaPrograms.get('radiance');
+  const presentProgram = progressive ? state.panoramaPrograms.getPresent() : null;
   // The material integrals used to block this frame for several seconds after
   // shader linking. Prepare them in bounded slices while compilation proceeds.
   const materialReady = kind !== 'pathTracing' || (polarizedSource && material.type !== 'roughplastic') ||
     state.roughPlasticTransmittanceCache.prepare(material);
-  // Request both programs before polling again, so their compilation can overlap.
-  if (!program || (kind !== 'image' && !polarizedSource && !radianceProgram) || !materialReady) {
+  // Request all needed programs before polling again, so their compilation can overlap.
+  if (!program || (kind !== 'image' && !polarizedSource && !radianceProgram) ||
+      (progressive && !presentProgram) || !materialReady) {
     state.preparingPanorama = true;
     return true;
   }
@@ -203,13 +208,9 @@ export function renderPanoramaPass(
     state.gl.activeTexture(state.gl.TEXTURE0 + ENVIRONMENT_RADIANCE_TEXTURE_UNIT);
     state.gl.bindTexture(state.gl.TEXTURE_2D, radiance.texture);
   }
-  if (
-    usesPathTracingEnvironmentLighting(viewerState) &&
-    target &&
-    state.pathTracingFloatAccumulationSupported
-  ) {
+  if (presentProgram && target) {
     try {
-      return renderProgressivePathTracingPass(state, program, viewerState, options, target);
+      return renderProgressivePathTracingPass(state, program, presentProgram, viewerState, options, target);
     } catch (error) {
       // A large screenshot can exceed GPU memory while the live viewport is
       // healthy. Its caller owns temporary-surface cleanup and reports failure.
@@ -258,6 +259,7 @@ export function renderPanoramaPass(
 function renderProgressivePathTracingPass(
   state: GlImageRendererState,
   program: ProgramBundle<PanoramaUniforms>,
+  presentProgram: ProgramBundle<PathTracingPresentUniforms>,
   viewerState: ViewerState,
   options: RenderPassOptions,
   target: PanoramaRenderTarget
@@ -325,12 +327,12 @@ function renderProgressivePathTracingPass(
     target.outputRect.width,
     target.outputRect.height
   );
-  gl.useProgram(state.pathTracingPresentProgram.program);
+  gl.useProgram(presentProgram.program);
   gl.bindVertexArray(state.vao);
   bindPathTracingAccumulation(state, surface.stokesTextures[surface.readIndex]);
   gl.activeTexture(gl.TEXTURE0 + COLORMAP_TEXTURE_UNIT);
   gl.bindTexture(gl.TEXTURE_2D, state.colormapTexture);
-  const uniforms = state.pathTracingPresentProgram.uniforms;
+  const uniforms = presentProgram.uniforms;
   setCommonUniforms(state, uniforms, viewerState, options);
   setPolarizationOutputUniforms(state, uniforms);
   gl.uniform1i(uniforms.environmentPolarized, surface.polarized ? 1 : 0);
@@ -547,7 +549,7 @@ export function renderDepthPass(
     return;
   }
 
-  const program = state.depthProgram;
+  const program = state.depthProgram ??= createDepthProgram(gl);
   const depthCameraZRange = resolveDepthCameraZRange({
     width: sourceSize.width,
     height: sourceSize.height,

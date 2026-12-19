@@ -10,6 +10,8 @@ import imageMainSource from '../shaders/panorama-image.frag.glsl?raw';
 import pathTracingMainSource from '../shaders/panorama-path-tracing.frag.glsl?raw';
 import environmentRadianceMainSource from '../shaders/environment-radiance.frag.glsl?raw';
 
+export { createPathTracingPresentFragmentSource, resolvePathTracingPresentProgram } from './path-tracing-present-program';
+
 export type PanoramaProgramKind = 'image' | 'pathTracing';
 
 function fragmentSource(...parts: string[]): string {

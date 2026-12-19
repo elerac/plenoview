@@ -195,7 +195,6 @@ export interface GlImageRendererState {
   panoramaPrograms: PanoramaPrograms;
   environmentRadianceCache: EnvironmentRadianceCache;
   roughPlasticTransmittanceCache: RoughPlasticTransmittanceCache;
-  pathTracingPresentProgram: ProgramBundle<PathTracingPresentUniforms>;
   pathTracingFloatAccumulationSupported: boolean;
   pathTracingSurfaces: Map<string, PathTracingAccumulationSurface>;
   activeSourceRevisionKey: string;
@@ -206,7 +205,7 @@ export interface GlImageRendererState {
   environmentImportanceGridSize: { width: number; height: number };
   environmentImportanceEntryCount: number;
   environmentImportanceProjection: number;
-  depthProgram: ProgramBundle<DepthUniforms>;
+  depthProgram: ProgramBundle<DepthUniforms> | null;
   layerTexturesBySession: Map<string, Map<number, LayerSourceTextures>>;
   exportSourceSurface: ExportSurface | null;
   viewport: ViewportInfo;

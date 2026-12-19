@@ -5,14 +5,12 @@ import {
 } from '../../depth-point-budget';
 import { REQUIRED_TEXTURE_UNITS } from './constants';
 import { createColormapTexture } from './colormap-texture';
-import { createDepthProgram } from './depth-program';
 import { createEnvironmentImportanceTexture } from './environment-importance-texture';
 import { createImageProgram } from './image-program';
 import { PanoramaPrograms } from './panorama-program';
 import { EnvironmentRadianceCache } from './environment-radiance-cache';
 import { RoughPlasticTransmittanceCache } from './roughplastic-transmittance-texture';
-import { createPathTracingPresentProgram } from './path-tracing-present-program';
-import { configureDepthProgramSamplers, configureProgramSamplers } from './program-utils';
+import { configureProgramSamplers } from './program-utils';
 import { createZeroTexture } from './texture-store';
 import type { GlImageRendererState, LayerSourceTextures } from './types';
 
@@ -38,8 +36,6 @@ export function createGlImageRendererState(
   }
 
   const imageProgram = createImageProgram(gl);
-  const pathTracingPresentProgram = createPathTracingPresentProgram(gl);
-  const depthProgram = createDepthProgram(gl);
 
   gl.bindVertexArray(vao);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -49,7 +45,6 @@ export function createGlImageRendererState(
   const environmentImportanceTexture = createEnvironmentImportanceTexture(gl);
 
   configureProgramSamplers(gl, imageProgram.program);
-  configureDepthProgramSamplers(gl, depthProgram.program);
 
   return {
     glCanvas,
@@ -62,7 +57,6 @@ export function createGlImageRendererState(
     panoramaPrograms: new PanoramaPrograms(gl),
     environmentRadianceCache: new EnvironmentRadianceCache(gl, smoothFloatMinification),
     roughPlasticTransmittanceCache: new RoughPlasticTransmittanceCache(gl),
-    pathTracingPresentProgram,
     pathTracingFloatAccumulationSupported: gl.getExtension('EXT_color_buffer_float') !== null,
     pathTracingSurfaces: new Map(),
     activeSourceRevisionKey: '',
@@ -73,7 +67,7 @@ export function createGlImageRendererState(
     environmentImportanceGridSize: { width: 1, height: 1 },
     environmentImportanceEntryCount: 0,
     environmentImportanceProjection: 0,
-    depthProgram,
+    depthProgram: null,
     layerTexturesBySession: new Map<string, Map<number, LayerSourceTextures>>(),
     exportSourceSurface: null,
     viewport: { width: 1, height: 1 },

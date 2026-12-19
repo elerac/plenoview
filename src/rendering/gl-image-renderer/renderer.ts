@@ -282,8 +282,7 @@ export class GlImageRenderer implements Disposable {
     // while the shader compilation promise is pending.
     const polarized = Boolean(this.state.activePolarizedEnvironment);
     const material = normalizeEnvironmentSphereMaterial(state.environmentSphereMaterial);
-    await this.state.panoramaPrograms.prepare(state, signal, polarized,
-      polarized && this.state.pathTracingFloatAccumulationSupported);
+    await this.state.panoramaPrograms.prepare(state, signal, polarized, this.state.pathTracingFloatAccumulationSupported);
     if (state.viewerMode !== 'panorama' || !usesPathTracingEnvironmentLighting(state) ||
       (polarized && material.type !== 'roughplastic')) return;
     for (;;) {
@@ -347,8 +346,7 @@ export class GlImageRenderer implements Disposable {
     this.state.panoramaPrograms.dispose();
     this.state.environmentRadianceCache.dispose();
     this.state.roughPlasticTransmittanceCache.dispose();
-    this.state.gl.deleteProgram(this.state.pathTracingPresentProgram.program);
-    this.state.gl.deleteProgram(this.state.depthProgram.program);
+    if (this.state.depthProgram) this.state.gl.deleteProgram(this.state.depthProgram.program);
   }
 }
 

@@ -2,15 +2,18 @@ import mainSource from '../shaders/path-tracing-present.frag.glsl?raw';
 import commonSource from '../shaders/panorama-common.glsl?raw';
 import displaySource from '../shaders/display-colors.glsl?raw';
 import pathTracingDisplaySource from '../shaders/path-tracing-display.glsl?raw';
-import vertexSource from '../shaders/fullscreen-triangle.vert.glsl?raw';
 import { COLORMAP_TEXTURE_UNIT, PATH_TRACING_ACCUMULATION_TEXTURE_UNIT, PATH_TRACING_STOKES_TEXTURE_UNITS } from './constants';
-import { createProgram, getCommonUniforms, getRequiredUniformLocation } from './program-utils';
+import { getCommonUniforms, getRequiredUniformLocation } from './program-utils';
 import type { PathTracingPresentUniforms, ProgramBundle } from './types';
 
-export function createPathTracingPresentProgram(
-  gl: WebGL2RenderingContext
+export function createPathTracingPresentFragmentSource(): string {
+  return ['#version 300 es', '#define PATH_TRACED_STOKES', commonSource, displaySource, pathTracingDisplaySource, mainSource].join('\n');
+}
+
+export function resolvePathTracingPresentProgram(
+  gl: WebGL2RenderingContext,
+  program: WebGLProgram
 ): ProgramBundle<PathTracingPresentUniforms> {
-  const program = createProgram(gl, vertexSource, ['#version 300 es', '#define PATH_TRACED_STOKES', commonSource, displaySource, pathTracingDisplaySource, mainSource].join('\n'));
   gl.useProgram(program);
   gl.uniform1i(
     getRequiredUniformLocation(gl, program, 'uAccumulationTexture'),
