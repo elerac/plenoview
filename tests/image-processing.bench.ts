@@ -5,7 +5,12 @@ import { computeDisplaySelectionImageStats } from '../src/analysis/image-stats';
 import { createPngBytesFromPixels } from '../src/export-image';
 import { loadExr } from '../src/exr';
 import { readExrHeaders } from '../src/exr-metadata';
-import { createChannelMonoSelection, createLayerFromChannels, createSpectralRgbSelection } from './helpers/state-fixtures';
+import {
+  createChannelMonoSelection,
+  createChannelRgbSelection,
+  createLayerFromChannels,
+  createSpectralRgbSelection
+} from './helpers/state-fixtures';
 
 // Change only the in-memory display window. The compressed 256×256 RGB data stays intact.
 const cropped = readFileSync(new URL('../public/cbox_rgb.exr', import.meta.url));
@@ -45,6 +50,31 @@ bench('Image statistics, 512×512 with 31 spectral bands', () => {
 
 const width = 1920;
 const height = 1080;
+
+function createSeededChannel(seed: number): Float32Array {
+  const pixels = new Float32Array(width * height);
+  for (let i = 0; i < pixels.length; i += 1) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    pixels[i] = seed / 2 ** 30;
+  }
+  return pixels;
+}
+
+const planar = createLayerFromChannels({
+  R: createSeededChannel(1),
+  G: createSeededChannel(2),
+  B: createSeededChannel(3)
+});
+const channelRgb = createChannelRgbSelection();
+
+bench('Auto exposure, 1920×1080 planar RGB, 99.5th percentile', () => {
+  computeDisplaySelectionAutoExposure(planar, width, height, channelRgb);
+});
+
+bench('Image statistics, 1920×1080 planar RGB', () => {
+  computeDisplaySelectionImageStats(planar, width, height, channelRgb);
+});
+
 const data = new Uint8ClampedArray(width * height * 4);
 for (let i = 0; i < width * height; i += 1) {
   data[4 * i] = 255 * (i % width) / (width - 1);
