@@ -7,7 +7,7 @@ import {
   type ViewerBackgroundId
 } from '../viewer-background-settings';
 import type { Elements } from './elements';
-import { SpectrumLatticeRenderer, type SpectrumLatticeBlend, type SpectrumLatticeMode } from './spectrum-lattice-renderer';
+import type { SpectrumLatticeRenderer, SpectrumLatticeBlend } from './spectrum-lattice-renderer';
 
 type ViewerBackgroundElements = Pick<
   Elements,
@@ -21,19 +21,14 @@ const VIEWER_CHECKER_OPACITY = '--viewer-checker-opacity';
 const VIEWER_GRID_OPACITY = '--viewer-grid-opacity';
 
 export class ViewerBackgroundController implements Disposable {
-  private readonly spectrumRenderer: SpectrumLatticeRenderer;
+  private spectrumRenderer: SpectrumLatticeRenderer | null = null;
+  private loadingSpectrum = false;
   private theme: ThemeId = DEFAULT_THEME_ID;
   private background: ViewerBackgroundId = DEFAULT_VIEWER_BACKGROUND_ID;
   private hasOpenImages = false;
   private disposed = false;
 
   constructor(private readonly elements: ViewerBackgroundElements) {
-    this.spectrumRenderer = new SpectrumLatticeRenderer({
-      canvas: this.elements.spectrumLatticeCanvas,
-      onBlendChange: (blend) => {
-        this.applySpectrumBlend(blend);
-      }
-    });
     this.sync();
   }
 
@@ -71,7 +66,7 @@ export class ViewerBackgroundController implements Disposable {
 
     this.elements.viewerContainer.style.setProperty(VIEWER_CHECKER_OFFSET_X, `${-rect.left}px`);
     this.elements.viewerContainer.style.setProperty(VIEWER_CHECKER_OFFSET_Y, `${-rect.top}px`);
-    this.spectrumRenderer.resize();
+    this.spectrumRenderer?.resize();
   }
 
   dispose(): void {
@@ -82,20 +77,60 @@ export class ViewerBackgroundController implements Disposable {
     this.disposed = true;
     delete this.elements.viewerContainer.dataset.viewerBackground;
     this.clearSpectrumIdleClasses();
-    this.applySpectrumBlend(null);
-    this.spectrumRenderer.dispose();
+    this.releaseSpectrum();
+  }
+
+  private get spectrumEnabled(): boolean {
+    return !this.disposed && this.theme === SPECTRUM_LATTICE_THEME_ID && !isSolidViewerBackground(this.background);
   }
 
   private sync(): void {
     this.elements.viewerContainer.dataset.viewerBackground = this.background;
-    const backgroundAllowsSpectrum = !isSolidViewerBackground(this.background);
-    const spectrumEnabled = this.theme === SPECTRUM_LATTICE_THEME_ID && backgroundAllowsSpectrum;
-    const idle = !this.hasOpenImages;
-    const spectrumIdle = spectrumEnabled && idle;
+    const spectrumIdle = this.spectrumEnabled && !this.hasOpenImages;
     this.elements.appShell.classList.toggle(SPECTRUM_IDLE_CLASS, spectrumIdle);
     this.elements.mainLayout.classList.toggle(SPECTRUM_IDLE_CLASS, spectrumIdle);
     this.elements.viewerContainer.classList.toggle(SPECTRUM_IDLE_CLASS, spectrumIdle);
-    this.spectrumRenderer.setMode(resolveSpectrumMode(spectrumEnabled, idle));
+    if (!this.spectrumEnabled) {
+      this.releaseSpectrum();
+    } else if (this.spectrumRenderer) {
+      this.spectrumRenderer.setMode(spectrumIdle ? 'idle' : 'active');
+    } else if (!this.loadingSpectrum) {
+      void this.loadSpectrum();
+    }
+  }
+
+  private async loadSpectrum(): Promise<void> {
+    this.loadingSpectrum = true;
+    const canvas = this.elements.spectrumLatticeCanvas;
+    try {
+      const { SpectrumLatticeRenderer } = await import('./spectrum-lattice-renderer');
+      if (!this.spectrumEnabled) {
+        return;
+      }
+      this.spectrumRenderer = new SpectrumLatticeRenderer({
+        canvas,
+        onBlendChange: (blend) => this.applySpectrumBlend(blend)
+      });
+      this.spectrumRenderer.setMode(this.hasOpenImages ? 'active' : 'idle');
+    } catch {
+      // The CSS fallback also works when the optional chunk is unavailable.
+      if (this.spectrumEnabled) {
+        this.releaseSpectrum();
+        canvas.classList.add('spectrum-lattice-canvas--fallback');
+        canvas.classList.remove('hidden');
+      }
+    } finally {
+      this.loadingSpectrum = false;
+    }
+  }
+
+  private releaseSpectrum(): void {
+    this.spectrumRenderer?.dispose();
+    this.spectrumRenderer = null;
+    const canvas = this.elements.spectrumLatticeCanvas;
+    canvas.classList.remove('spectrum-lattice-canvas--fallback');
+    canvas.classList.add('hidden');
+    this.applySpectrumBlend(null);
   }
 
   private clearSpectrumIdleClasses(): void {
@@ -114,14 +149,6 @@ export class ViewerBackgroundController implements Disposable {
     this.elements.viewerContainer.style.setProperty(VIEWER_CHECKER_OPACITY, formatOpacity(blend.checkerOpacity));
     this.elements.viewerContainer.style.setProperty(VIEWER_GRID_OPACITY, formatOpacity(blend.gridOpacity));
   }
-}
-
-function resolveSpectrumMode(spectrumEnabled: boolean, idle: boolean): SpectrumLatticeMode {
-  if (!spectrumEnabled) {
-    return 'disabled';
-  }
-
-  return idle ? 'idle' : 'active';
 }
 
 function formatOpacity(value: number): string {

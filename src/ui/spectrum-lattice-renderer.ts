@@ -225,6 +225,9 @@ export class SpectrumLatticeRenderer implements Disposable {
     this.setCanvasVisible(false);
     this.disposables.dispose();
     this.deleteGlResources();
+    // The canvas stays in the shell after switching to another theme.
+    this.args.canvas.width = 1;
+    this.args.canvas.height = 1;
   }
 
   private setCanvasVisible(visible: boolean): void {

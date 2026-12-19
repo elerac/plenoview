@@ -193,6 +193,7 @@ describe('SpectrumLatticeRenderer', () => {
     expect(gl.deleteBuffer).toHaveBeenCalled();
     expect(gl.deleteVertexArray).toHaveBeenCalled();
     expect(gl.deleteProgram).toHaveBeenCalled();
+    expect([canvas.width, canvas.height]).toEqual([1, 1]);
   });
 });
 

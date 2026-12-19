@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 describe('ViewerBackgroundController', () => {
-  it('owns Spectrum idle classes, canvas visibility, blend CSS vars, and checker offset', () => {
+  it('owns Spectrum idle classes, canvas visibility, blend CSS vars, and checker offset', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     const elements = createElements();
     const controller = new ViewerBackgroundController(elements);
@@ -22,6 +22,7 @@ describe('ViewerBackgroundController', () => {
     expect(elements.viewerContainer.style.getPropertyValue('--viewer-checker-offset-y')).toBe('-10px');
 
     controller.setTheme(SPECTRUM_LATTICE_THEME_ID);
+    await vi.dynamicImportSettled();
     expect(elements.appShell.classList.contains('is-spectrum-lattice-idle')).toBe(true);
     expect(elements.mainLayout.classList.contains('is-spectrum-lattice-idle')).toBe(true);
     expect(elements.viewerContainer.classList.contains('is-spectrum-lattice-idle')).toBe(true);
@@ -43,12 +44,28 @@ describe('ViewerBackgroundController', () => {
     expect(elements.viewerContainer.style.getPropertyValue('--viewer-grid-opacity')).toBe('');
   });
 
-  it('applies solid viewer backgrounds and suppresses Spectrum lattice layers', () => {
+  it('ignores pending renderer loads when the theme changes or the UI closes', async () => {
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const elements = createElements();
+    const controller = new ViewerBackgroundController(elements);
+    controller.setTheme(SPECTRUM_LATTICE_THEME_ID);
+    controller.setTheme('default');
+    await vi.dynamicImportSettled();
+    expect(elements.spectrumLatticeCanvas.classList.contains('hidden')).toBe(true);
+    controller.setTheme(SPECTRUM_LATTICE_THEME_ID);
+    controller.dispose();
+    await vi.dynamicImportSettled();
+    expect(getContext).not.toHaveBeenCalled();
+    expect(elements.spectrumLatticeCanvas.classList.contains('hidden')).toBe(true);
+  });
+
+  it('applies solid viewer backgrounds and suppresses Spectrum lattice layers', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     const elements = createElements();
     const controller = new ViewerBackgroundController(elements);
 
     controller.setTheme(SPECTRUM_LATTICE_THEME_ID);
+    await vi.dynamicImportSettled();
     expect(elements.spectrumLatticeCanvas.classList.contains('hidden')).toBe(false);
     expect(elements.viewerContainer.classList.contains('is-spectrum-lattice-idle')).toBe(true);
 
@@ -60,9 +77,13 @@ describe('ViewerBackgroundController', () => {
     expect(elements.spectrumLatticeCanvas.classList.contains('hidden')).toBe(true);
 
     controller.setViewerBackground('checker');
+    controller.setHasOpenImages(true);
+    await vi.dynamicImportSettled();
     expect(elements.viewerContainer.dataset.viewerBackground).toBe('checker');
-    expect(elements.viewerContainer.classList.contains('is-spectrum-lattice-idle')).toBe(true);
+    expect(elements.viewerContainer.classList.contains('is-spectrum-lattice-idle')).toBe(false);
+    expect(elements.viewerContainer.style.getPropertyValue('--viewer-checker-opacity')).toBe('1');
     expect(elements.spectrumLatticeCanvas.classList.contains('hidden')).toBe(false);
+    controller.dispose();
   });
 });
 

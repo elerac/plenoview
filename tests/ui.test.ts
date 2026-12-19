@@ -3755,7 +3755,7 @@ describe('view menu', () => {
     expect(document.getElementById('invalid-value-warning-checkbox')).toBeNull();
   });
 
-  it('applies and persists the Spectrum lattice theme from Settings', () => {
+  it('applies and persists the Spectrum lattice theme from Settings', async () => {
     installUiFixture();
 
     new ViewerUi(createUiCallbacks());
@@ -3770,6 +3770,7 @@ describe('view menu', () => {
 
     themeSelect.value = SPECTRUM_LATTICE_THEME_ID;
     themeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.dynamicImportSettled();
 
     expect(themeSelect.value).toBe(SPECTRUM_LATTICE_THEME_ID);
     expect(document.documentElement.dataset.theme).toBe(SPECTRUM_LATTICE_THEME_ID);
@@ -3850,18 +3851,19 @@ describe('view menu', () => {
     expect(stylesheetIndex).toBeGreaterThan(bootstrapIndex);
   });
 
-  it('reads the stored theme during UI initialization', () => {
+  it('reads the stored theme during UI initialization', async () => {
     installUiFixture();
     window.localStorage.setItem(THEME_STORAGE_KEY, SPECTRUM_LATTICE_THEME_ID);
 
     new ViewerUi(createUiCallbacks());
+    await vi.dynamicImportSettled();
 
     expect((document.getElementById('theme-select') as HTMLSelectElement).value).toBe(SPECTRUM_LATTICE_THEME_ID);
     expect(document.documentElement.dataset.theme).toBe(SPECTRUM_LATTICE_THEME_ID);
     expect((document.getElementById('spectrum-lattice-canvas') as HTMLElement).classList.contains('hidden')).toBe(false);
   });
 
-  it('freezes the Spectrum lattice canvas while an image is active', () => {
+  it('freezes the Spectrum lattice canvas while an image is active', async () => {
     installUiFixture();
 
     const ui = new ViewerUi(createUiCallbacks());
@@ -3873,6 +3875,7 @@ describe('view menu', () => {
 
     themeSelect.value = SPECTRUM_LATTICE_THEME_ID;
     themeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.dynamicImportSettled();
     expect(appShell.classList.contains('is-spectrum-lattice-idle')).toBe(true);
     expect(mainLayout.classList.contains('is-spectrum-lattice-idle')).toBe(true);
     expect(viewer.classList.contains('is-spectrum-lattice-idle')).toBe(true);
