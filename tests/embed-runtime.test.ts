@@ -2,10 +2,14 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  initializeFullViewerHandoffReceiver,
   registerEmbedMessageBridge,
   runInitialBootstrapLoad
 } from '../src/embed/embed-runtime';
-import { EMBED_CONFIG_MESSAGE, EMBED_LOAD_ERROR_MESSAGE, EMBED_LOAD_FILE_MESSAGE } from '../src/embed/local-file-handoff';
+import {
+  EMBED_CONFIG_MESSAGE, EMBED_LOAD_ERROR_MESSAGE, EMBED_LOAD_FILE_MESSAGE,
+  LOCAL_HANDOFF_FILE_MESSAGE, LOCAL_HANDOFF_READY_MESSAGE
+} from '../src/embed/local-file-handoff';
 import type { AppHandle } from '../src/app/bootstrap';
 
 function createAppHandle(): AppHandle {
@@ -24,6 +28,40 @@ function createAppHandle(): AppHandle {
 }
 
 describe('embed runtime', () => {
+  it.each([false, true])('accepts a file during startup and respects receiver cleanup (closed=%s)', async (closed) => {
+    const app = createAppHandle();
+    let ready!: (app: AppHandle) => void;
+    const viewer = new Promise<AppHandle>((resolve) => { ready = resolve; });
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    vi.stubGlobal('opener', window);
+    const cleanup = initializeFullViewerHandoffReceiver('handoff', viewer, { viewerMode: 'panorama' });
+    try {
+      expect(post).toHaveBeenCalledWith({ type: LOCAL_HANDOFF_READY_MESSAGE, id: 'handoff' }, window.location.origin);
+      const file = new File(['pixels'], 'local.exr');
+      const send = (id: string, origin: string, name: string) => window.dispatchEvent(new MessageEvent('message', {
+        source: window,
+        origin,
+        data: { type: LOCAL_HANDOFF_FILE_MESSAGE, id, name, file, state: null }
+      }));
+      send('handoff', 'https://invalid.example', 'wrong origin');
+      send('other', window.location.origin, 'wrong id');
+      send('handoff', window.location.origin, 'first');
+      send('handoff', window.location.origin, 'duplicate');
+      expect(app.loadFile).not.toHaveBeenCalled();
+      if (closed) cleanup();
+      ready(app);
+      await viewer;
+      expect(app.loadFile).toHaveBeenCalledTimes(closed ? 0 : 1);
+      if (!closed) {
+        expect(app.loadFile).toHaveBeenCalledWith(file, { name: 'first', state: { viewerMode: 'panorama' } });
+      }
+    } finally {
+      cleanup();
+      post.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('passes explicit names through initial URL loads', () => {
     const urlApp = createAppHandle();
     runInitialBootstrapLoad({

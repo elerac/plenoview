@@ -54,7 +54,7 @@ export function registerEmbedMessageBridge(app: AppHandle): () => void {
 
 export function initializeFullViewerHandoffReceiver(
   handoffId: string | null,
-  app: AppHandle,
+  viewer: Promise<AppHandle>,
   fallbackState: EmbedViewerStateSnapshot | null
 ): () => void {
   if (!handoffId) {
@@ -62,17 +62,25 @@ export function initializeFullViewerHandoffReceiver(
   }
 
   let handled = false;
+  let closed = false;
+  const accept = (file: File, name: string | undefined, state: EmbedViewerStateSnapshot | null): void => {
+    handled = true;
+    void viewer.then((app) => {
+      if (closed) return;
+      void app.loadFile(file, { name, state: state ?? fallbackState }).catch((error) => {
+        if (!closed) app.setError(error instanceof Error ? error.message : 'Failed to open the transferred file.');
+      });
+    }, () => {
+      // The entry point displays startup errors even without a handoff.
+    });
+  };
   const expectedSource = window.opener ?? null;
   void deleteExpiredLocalFileHandoffs().catch(() => undefined);
   void loadStoredLocalFileHandoff(handoffId).then((stored) => {
-    if (!stored || handled) {
+    if (!stored || handled || closed) {
       return;
     }
-    handled = true;
-    void app.loadFile(stored.file, {
-      name: stored.name,
-      state: stored.state ?? fallbackState
-    });
+    accept(stored.file, stored.name, stored.state);
   }).catch(() => undefined);
 
   const onMessage = (event: MessageEvent): void => {
@@ -86,17 +94,13 @@ export function initializeFullViewerHandoffReceiver(
       return;
     }
 
-    handled = true;
+    accept(event.data.file, event.data.name, event.data.state);
     void storeLocalFileHandoff(
       event.data.id,
       event.data.file,
       event.data.state ?? fallbackState,
       event.data.name
     ).catch(() => undefined);
-    void app.loadFile(event.data.file, {
-      name: event.data.name,
-      state: event.data.state ?? fallbackState
-    });
   };
 
   window.addEventListener('message', onMessage);
@@ -105,7 +109,10 @@ export function initializeFullViewerHandoffReceiver(
     id: handoffId
   }, window.location.origin);
 
-  return () => window.removeEventListener('message', onMessage);
+  return () => {
+    closed = true;
+    window.removeEventListener('message', onMessage);
+  };
 }
 
 export function runInitialBootstrapLoad(params: ViewerBootstrapParams, app: AppHandle): void {

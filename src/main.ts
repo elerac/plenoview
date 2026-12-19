@@ -7,13 +7,16 @@ import {
 } from './embed/embed-runtime';
 
 const params = parseViewerBootstrapParams(window.location);
-void bootstrapApp({
+const viewer = bootstrapApp({
   mode: params.uiMode,
   embedBottomPanel: params.bottomPanel,
   embedPanoramaAnimation: params.panoramaAnimation,
   embedThreeDAnimation: params.threeDAnimation
-}).then((app) => {
-  const cleanupHandoffReceiver = initializeFullViewerHandoffReceiver(params.handoffId, app, params.state);
+});
+// The opener has a limited window to send its local file. Acknowledge immediately,
+// even when the UI chunks or colormap manifest are still in flight.
+const cleanupHandoffReceiver = initializeFullViewerHandoffReceiver(params.handoffId, viewer, params.state);
+void viewer.then((app) => {
   const cleanupEmbedBridge = params.uiMode === 'embed'
     ? registerEmbedMessageBridge(app)
     : () => {};
@@ -25,6 +28,7 @@ void bootstrapApp({
   };
   runInitialBootstrapLoad(params, app);
 }, (error: unknown) => {
+  cleanupHandoffReceiver();
   // A stale or interrupted deployment can leave the selected UI chunk unavailable.
   const banner = document.getElementById('error-banner');
   if (banner) {
