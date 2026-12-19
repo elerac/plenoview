@@ -1,21 +1,13 @@
 import { readChannelValue } from '../channel-storage';
 import { selectionUsesImageAlpha, type DisplaySelection } from '../display-model';
 import {
-  computeRawStokesDisplayValue,
-  computeRawStokesDisplayValueForChannels,
-  computeRgbStokesMonoValues,
-  readScalarStokesSample
-} from '../stokes/stokes-display';
-import {
-  computeRawSpectralStokesRgbDisplayValueForComponent,
-  computeSpectralStokesRgbMonoValues
-} from '../stokes/spectral-stokes-rgb';
-import { readMuellerMatrixDisplayValue, readRgbMuellerMatrixDisplayValue } from '../mueller';
-import { readSpectralRgbSampleAtIndex } from '../spectral-color';
+  createDisplayPixelValues,
+  readDisplaySelectionOverlayPixelValuesAtIndex,
+  type DisplaySelectionEvaluator
+} from '../display/evaluator';
 import type { StatsChannelSummary } from '../types';
-import type { DisplaySelectionEvaluator } from '../display/evaluator';
 
-export interface StatsAccumulator {
+interface StatsAccumulator {
   label: string;
   min: number;
   max: number;
@@ -24,213 +16,61 @@ export interface StatsAccumulator {
   nanPixelCount: number;
   negativeInfinityPixelCount: number;
   positiveInfinityPixelCount: number;
-  read: (pixelIndex: number) => number;
 }
 
-export function createDisplaySelectionStatsAccumulators(
+export function createDisplaySelectionStats(
   evaluator: DisplaySelectionEvaluator,
   selection: DisplaySelection | null
-): StatsAccumulator[] {
-  switch (evaluator.kind) {
-    case 'empty':
-      return [];
-    case 'channelRgb': {
-      return createRgbChannelStatsAccumulators(evaluator, selection);
-    }
-    case 'channelNormalMap': {
-      return createRgbChannelStatsAccumulators(evaluator, selection);
-    }
-    case 'channelMono': {
-      const rows = [
-        createStatsAccumulator('Mono', (pixelIndex) => readChannelValue(evaluator.channel, pixelIndex))
-      ];
-      if (selectionUsesImageAlpha(selection) && evaluator.a) {
-        rows.push(createStatsAccumulator('A', (pixelIndex) => readChannelValue(evaluator.a, pixelIndex)));
-      }
-      return rows;
-    }
-    case 'spectralRgb':
-      return [
-        createStatsAccumulator(
-          'R',
-          (pixelIndex) => readSpectralRgbSampleAtIndex(
-            evaluator.channels,
-            pixelIndex,
-            undefined,
-            { clamp: !evaluator.signed }
-          ).r
-        ),
-        createStatsAccumulator(
-          'G',
-          (pixelIndex) => readSpectralRgbSampleAtIndex(
-            evaluator.channels,
-            pixelIndex,
-            undefined,
-            { clamp: !evaluator.signed }
-          ).g
-        ),
-        createStatsAccumulator(
-          'B',
-          (pixelIndex) => readSpectralRgbSampleAtIndex(
-            evaluator.channels,
-            pixelIndex,
-            undefined,
-            { clamp: !evaluator.signed }
-          ).b
-        )
-      ];
-    case 'muellerMatrix':
-      if (evaluator.rgb) {
-        return [
-          createStatsAccumulator('R', (pixelIndex) => readRgbMuellerMatrixDisplayValue(
-            evaluator.channels,
-            pixelIndex,
-            evaluator.sourceWidth,
-            evaluator.sourceHeight,
-            'r'
-          )),
-          createStatsAccumulator('G', (pixelIndex) => readRgbMuellerMatrixDisplayValue(
-            evaluator.channels,
-            pixelIndex,
-            evaluator.sourceWidth,
-            evaluator.sourceHeight,
-            'g'
-          )),
-          createStatsAccumulator('B', (pixelIndex) => readRgbMuellerMatrixDisplayValue(
-            evaluator.channels,
-            pixelIndex,
-            evaluator.sourceWidth,
-            evaluator.sourceHeight,
-            'b'
-          ))
-        ];
-      }
-
-      return [
-        createStatsAccumulator('Mono', (pixelIndex) => readMuellerMatrixDisplayValue(
-          evaluator.channels,
-          pixelIndex,
-          evaluator.sourceWidth,
-          evaluator.sourceHeight
-        ))
-      ];
-    case 'stokesDirect':
-      return [
-        createStatsAccumulator(
-          'Mono',
-          (pixelIndex) => {
-            const sample = readScalarStokesSample(evaluator.stokes, pixelIndex);
-            return computeRawStokesDisplayValue(
-              evaluator.parameter,
-              sample.s0,
-              sample.s1,
-              sample.s2,
-              sample.s3,
-              evaluator.stokesOptions
-            );
-          }
-        )
-      ];
-    case 'stokesRgb':
-      return [
-        createStatsAccumulator('R', (pixelIndex) => computeRawStokesDisplayValueForChannels(
-          evaluator.parameter,
-          evaluator.r,
-          pixelIndex,
-          evaluator.stokesOptions
-        )),
-        createStatsAccumulator('G', (pixelIndex) => computeRawStokesDisplayValueForChannels(
-          evaluator.parameter,
-          evaluator.g,
-          pixelIndex,
-          evaluator.stokesOptions
-        )),
-        createStatsAccumulator('B', (pixelIndex) => computeRawStokesDisplayValueForChannels(
-          evaluator.parameter,
-          evaluator.b,
-          pixelIndex,
-          evaluator.stokesOptions
-        ))
-      ];
-    case 'stokesRgbLuminance':
-      return [
-        createStatsAccumulator(
-          'Mono',
-          (pixelIndex) => {
-            const sample = computeRgbStokesMonoValues(evaluator.r, evaluator.g, evaluator.b, pixelIndex);
-            return computeRawStokesDisplayValue(
-              evaluator.parameter,
-              sample.s0,
-              sample.s1,
-              sample.s2,
-              sample.s3,
-              evaluator.stokesOptions
-            );
-          }
-        )
-      ];
-    case 'stokesSpectralRgb':
-      return [
-        createStatsAccumulator('R', (pixelIndex) => computeRawSpectralStokesRgbDisplayValueForComponent(
-          evaluator.parameter,
-          evaluator.channels,
-          pixelIndex,
-          'r',
-          evaluator.stokesOptions
-        )),
-        createStatsAccumulator('G', (pixelIndex) => computeRawSpectralStokesRgbDisplayValueForComponent(
-          evaluator.parameter,
-          evaluator.channels,
-          pixelIndex,
-          'g',
-          evaluator.stokesOptions
-        )),
-        createStatsAccumulator('B', (pixelIndex) => computeRawSpectralStokesRgbDisplayValueForComponent(
-          evaluator.parameter,
-          evaluator.channels,
-          pixelIndex,
-          'b',
-          evaluator.stokesOptions
-        ))
-      ];
-    case 'stokesSpectralRgbLuminance':
-      return [
-        createStatsAccumulator(
-          'Mono',
-          (pixelIndex) => {
-            const sample = computeSpectralStokesRgbMonoValues(evaluator.channels, pixelIndex);
-            return computeRawStokesDisplayValue(
-              evaluator.parameter,
-              sample.s0,
-              sample.s1,
-              sample.s2,
-              sample.s3,
-              evaluator.stokesOptions
-            );
-          }
-        )
-      ];
+): {
+  accumulate: (pixelIndex: number) => void;
+  summarize: () => StatsChannelSummary[];
+} {
+  if (evaluator.kind === 'empty') {
+    return { accumulate: () => undefined, summarize: () => [] };
   }
+
+  const mono = evaluator.kind === 'channelMono'
+    || evaluator.kind === 'stokesDirect'
+    || evaluator.kind === 'stokesRgbLuminance'
+    || evaluator.kind === 'stokesSpectralRgbLuminance'
+    || (evaluator.kind === 'muellerMatrix' && !evaluator.rgb);
+  const first = createStatsAccumulator(mono ? 'Mono' : 'R');
+  const green = mono ? null : createStatsAccumulator('G');
+  const blue = mono || (selection?.kind === 'channelRgb' && !selection.b) ? null : createStatsAccumulator('B');
+  const alpha = selectionUsesImageAlpha(selection) && 'a' in evaluator && evaluator.a
+    ? createStatsAccumulator('A')
+    : null;
+  const channels = [first, green, blue, alpha].filter((channel) => channel !== null);
+
+  // Resolve all components together so spectral integration runs only once per pixel.
+  const values = createDisplayPixelValues();
+  return {
+    accumulate(pixelIndex) {
+      if (evaluator.kind === 'channelNormalMap') {
+        // Stats use the source normals, before mapping them to display colors.
+        values.r = readChannelValue(evaluator.r, pixelIndex);
+        values.g = readChannelValue(evaluator.g, pixelIndex);
+        values.b = readChannelValue(evaluator.b, pixelIndex);
+        values.a = readChannelValue(evaluator.a, pixelIndex);
+      } else {
+        readDisplaySelectionOverlayPixelValuesAtIndex(evaluator, pixelIndex, values);
+      }
+      accumulateStatsValue(first, values.r);
+      if (green) {
+        accumulateStatsValue(green, values.g);
+      }
+      if (blue) {
+        accumulateStatsValue(blue, values.b);
+      }
+      if (alpha) {
+        accumulateStatsValue(alpha, values.a);
+      }
+    },
+    summarize: () => channels.map(toStatsChannelSummary)
+  };
 }
 
-function createRgbChannelStatsAccumulators(
-  evaluator: Extract<DisplaySelectionEvaluator, { kind: 'channelRgb' | 'channelNormalMap' }>,
-  selection: DisplaySelection | null
-): StatsAccumulator[] {
-  const rows: StatsAccumulator[] = [
-    createStatsAccumulator('R', (pixelIndex) => readChannelValue(evaluator.r, pixelIndex)),
-    createStatsAccumulator('G', (pixelIndex) => readChannelValue(evaluator.g, pixelIndex))
-  ];
-  if (!selection || selection.kind !== 'channelRgb' || selection.b) {
-    rows.push(createStatsAccumulator('B', (pixelIndex) => readChannelValue(evaluator.b, pixelIndex)));
-  }
-  if (selectionUsesImageAlpha(selection) && evaluator.a) {
-    rows.push(createStatsAccumulator('A', (pixelIndex) => readChannelValue(evaluator.a, pixelIndex)));
-  }
-  return rows;
-}
-
-export function accumulateStatsValue(accumulator: StatsAccumulator, value: number): void {
+function accumulateStatsValue(accumulator: StatsAccumulator, value: number): void {
   if (Number.isFinite(value)) {
     accumulator.validPixelCount += 1;
     accumulator.sum += value;
@@ -258,25 +98,13 @@ export function accumulateStatsValue(accumulator: StatsAccumulator, value: numbe
   }
 }
 
-export function toStatsChannelSummary(accumulator: StatsAccumulator): StatsChannelSummary {
-  if (accumulator.validPixelCount === 0) {
-    return {
-      label: accumulator.label,
-      min: null,
-      mean: null,
-      max: null,
-      validPixelCount: 0,
-      nanPixelCount: accumulator.nanPixelCount,
-      negativeInfinityPixelCount: accumulator.negativeInfinityPixelCount,
-      positiveInfinityPixelCount: accumulator.positiveInfinityPixelCount
-    };
-  }
-
+function toStatsChannelSummary(accumulator: StatsAccumulator): StatsChannelSummary {
+  const hasValues = accumulator.validPixelCount > 0;
   return {
     label: accumulator.label,
-    min: accumulator.min,
-    mean: accumulator.sum / accumulator.validPixelCount,
-    max: accumulator.max,
+    min: hasValues ? accumulator.min : null,
+    mean: hasValues ? accumulator.sum / accumulator.validPixelCount : null,
+    max: hasValues ? accumulator.max : null,
     validPixelCount: accumulator.validPixelCount,
     nanPixelCount: accumulator.nanPixelCount,
     negativeInfinityPixelCount: accumulator.negativeInfinityPixelCount,
@@ -284,10 +112,7 @@ export function toStatsChannelSummary(accumulator: StatsAccumulator): StatsChann
   };
 }
 
-function createStatsAccumulator(
-  label: string,
-  read: (pixelIndex: number) => number
-): StatsAccumulator {
+function createStatsAccumulator(label: string): StatsAccumulator {
   return {
     label,
     min: Number.POSITIVE_INFINITY,
@@ -296,7 +121,6 @@ function createStatsAccumulator(
     validPixelCount: 0,
     nanPixelCount: 0,
     negativeInfinityPixelCount: 0,
-    positiveInfinityPixelCount: 0,
-    read
+    positiveInfinityPixelCount: 0
   };
 }

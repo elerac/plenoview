@@ -13,11 +13,7 @@ import {
   throwIfCooperativeComputeAborted,
   type CooperativeComputeOptions
 } from './compute';
-import {
-  accumulateStatsValue,
-  createDisplaySelectionStatsAccumulators,
-  toStatsChannelSummary
-} from './stats-accumulator';
+import { createDisplaySelectionStats } from './stats-accumulator';
 
 export function computeDisplaySelectionLuminanceRange(
   layer: DecodedLayer,
@@ -128,19 +124,17 @@ export function computeDisplaySelectionImageStats(
     sourceWidth: width,
     sourceHeight: height
   });
-  const accumulators = createDisplaySelectionStatsAccumulators(evaluator, selection);
+  const stats = createDisplaySelectionStats(evaluator, selection);
 
   for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    for (const accumulator of accumulators) {
-      accumulateStatsValue(accumulator, accumulator.read(pixelIndex));
-    }
+    stats.accumulate(pixelIndex);
   }
 
   return {
     width: displaySize.width,
     height: displaySize.height,
     pixelCount,
-    channels: accumulators.map(toStatsChannelSummary)
+    channels: stats.summarize()
   };
 }
 
@@ -164,12 +158,10 @@ export async function computeDisplaySelectionImageStatsAsync(
     sourceWidth: width,
     sourceHeight: height
   });
-  const accumulators = createDisplaySelectionStatsAccumulators(evaluator, selection);
+  const stats = createDisplaySelectionStats(evaluator, selection);
 
   for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    for (const accumulator of accumulators) {
-      accumulateStatsValue(accumulator, accumulator.read(pixelIndex));
-    }
+    stats.accumulate(pixelIndex);
 
     const yieldPromise = maybeYieldCooperativeCompute(pixelIndex + 1, pixelCount, options);
     if (yieldPromise) {
@@ -181,6 +173,6 @@ export async function computeDisplaySelectionImageStatsAsync(
     width: displaySize.width,
     height: displaySize.height,
     pixelCount,
-    channels: accumulators.map(toStatsChannelSummary)
+    channels: stats.summarize()
   };
 }

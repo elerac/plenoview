@@ -99,36 +99,6 @@ export function computeRawSpectralStokesRgbDisplayValues(
   };
 }
 
-export function computeSpectralStokesRgbDisplayValueForComponent(
-  parameter: StokesParameter,
-  channels: ResolvedSpectralStokesRgbChannels,
-  pixelIndex: number,
-  component: SpectralRgbComponent,
-  options: StokesComputationOptions = {}
-): number {
-  return computeStokesDisplayValueForRgbComponent(
-    parameter,
-    readSpectralStokesRgbSampleAtIndex(channels, pixelIndex),
-    component,
-    options
-  );
-}
-
-export function computeRawSpectralStokesRgbDisplayValueForComponent(
-  parameter: StokesParameter,
-  channels: ResolvedSpectralStokesRgbChannels,
-  pixelIndex: number,
-  component: SpectralRgbComponent,
-  options: StokesComputationOptions = {}
-): number {
-  return computeRawStokesDisplayValueForRgbComponent(
-    parameter,
-    readSpectralStokesRgbSampleAtIndex(channels, pixelIndex),
-    component,
-    options
-  );
-}
-
 export function computeSpectralStokesRgbMonoValues(
   channels: ResolvedSpectralStokesRgbChannels,
   pixelIndex: number

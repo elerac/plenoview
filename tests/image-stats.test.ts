@@ -10,11 +10,34 @@ import {
   createChannelRgbSelection,
   createMuellerMatrixSelection,
   createRgbMuellerMatrixSelection,
-  createLayerFromChannels
+  createLayerFromChannels,
+  createStokesSelection
 } from './helpers/state-fixtures';
 import { MUELLER_MATRIX_ELEMENTS } from '../src/mueller';
 
 describe('display image stats', () => {
+  it('tracks invalid spectral Stokes samples and signed values across chunks', async () => {
+    const layer = createLayerFromChannels({
+      'S0.450nm': [1, 1, 1],
+      'S0.550nm': [1, 1, 1],
+      'S0.650nm': [1, 1, 1],
+      'S1.450nm': [-0.5, Number.NaN, 0.25],
+      'S1.550nm': [-0.5, 0, 0.25],
+      'S1.650nm': [-0.5, 0, 0.25],
+      'S2.450nm': [0, 0, 0],
+      'S2.550nm': [0, 0, 0],
+      'S2.650nm': [0, 0, 0]
+    });
+    const selection = createStokesSelection('s1_over_s0', 'stokesSpectralRgb');
+    const stats = await computeDisplaySelectionImageStatsAsync(layer, 3, 1, selection, 'rgb', {
+      chunkSize: 1,
+      yieldControl: async () => undefined
+    });
+    expect(stats?.channels).toEqual(['R', 'G', 'B'].map((label) =>
+      createExpectedStatsChannel(label, -0.5, -0.125, 0.25, 2, 1, 0, 0)
+    ));
+  });
+
   it('computes display luminance ranges directly from decoded source channels', () => {
     const layer = createLayerFromChannels({
       R: [0.25, 0.75],
