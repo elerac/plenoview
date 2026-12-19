@@ -994,6 +994,164 @@ describe('render cache service', () => {
     });
   });
 
+  it('waits for paint and an idle slot before posting further analysis chunks at background priority', async () => {
+    const session = createSession('session-1', createDecodedImage(3, 1, { Y: 2 }));
+    const events: string[] = [];
+    const service = new RenderCacheService({
+      ui: createUiMock(),
+      renderer: createRendererMock(),
+      analysisChunkSize: 1,
+      onImageStatsResolved: () => events.push('ready'),
+      windowLike: {
+        setTimeout,
+        requestAnimationFrame(callback) {
+          events.push('frame');
+          queueMicrotask(() => callback(0));
+          return events.length;
+        },
+        requestIdleCallback(callback) {
+          events.push('idle');
+          queueMicrotask(() => callback({ didTimeout: false, timeRemaining: () => 10 }));
+          return events.length;
+        },
+        scheduler: {
+          postTask(callback, options) {
+            events.push(options.priority);
+            return Promise.resolve().then(callback);
+          }
+        }
+      }
+    });
+
+    service.requestImageStats(session, session.state);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(events).toEqual(['frame', 'frame', 'idle', 'background', 'background', 'ready']);
+  });
+
+  it('aborts a posted analysis task on discard without resuming it through the fallback', async () => {
+    const session = createSession('session-1', createDecodedImage(3, 1, { Y: 2 }));
+    const resolved = vi.fn();
+    const aborted = vi.fn();
+    const { windowLike, flush } = createRenderCacheWindowLike();
+    const idle = vi.spyOn(windowLike, 'requestIdleCallback');
+    const service = new RenderCacheService({
+      ui: createUiMock(),
+      renderer: createRendererMock(),
+      analysisChunkSize: 1,
+      onImageStatsResolved: resolved,
+      windowLike: {
+        ...windowLike,
+        scheduler: {
+          postTask: (_, { signal }) => new Promise<void>((_, reject) => {
+            signal.addEventListener('abort', () => {
+              aborted();
+              reject(signal.reason);
+            }, { once: true });
+          })
+        }
+      }
+    });
+
+    service.requestImageStats(session, session.state);
+    await flush();
+    service.discard(session.id);
+    await flush();
+    expect(aborted).toHaveBeenCalledTimes(1);
+    expect(idle).toHaveBeenCalledTimes(1);
+    expect(resolved).not.toHaveBeenCalled();
+  });
+
+  it('falls back to idle scheduling for the rest of the job if postTask fails', async () => {
+    const session = createSession('session-1', createDecodedImage(3, 1, { Y: 2 }));
+    const postTask = vi.fn().mockRejectedValue(new Error('Background scheduling unavailable'));
+    const resolved = vi.fn();
+    const service = new RenderCacheService({
+      ui: createUiMock(),
+      renderer: createRendererMock(),
+      analysisChunkSize: 1,
+      onImageStatsResolved: resolved,
+      windowLike: {
+        setTimeout,
+        requestIdleCallback(callback) {
+          queueMicrotask(() => callback({ didTimeout: true, timeRemaining: () => 0 }));
+          return 1;
+        },
+        scheduler: { postTask }
+      }
+    });
+
+    service.requestImageStats(session, session.state);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(postTask).toHaveBeenCalledTimes(1);
+    expect(resolved).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { mode: 'fast chunks', cost: 0, remaining: 10, didTimeout: false, slots: 2 },
+    { mode: 'costly chunks', cost: 1.5, remaining: 10, didTimeout: false, slots: 9 },
+    { mode: 'nearly depleted deadline', cost: 0, remaining: 1, didTimeout: false, slots: 9 },
+    { mode: 'timed-out callbacks', cost: 0, remaining: 10, didTimeout: true, slots: 9 }
+  ])('bounds analysis per idle slot for $mode', async ({ cost, remaining, didTimeout, slots }) => {
+    const session = createSession('session-1', createDecodedImage(1024, 9 * 32, { Y: 2 }));
+    let clock = 0;
+    vi.stubGlobal('performance', { now: () => (clock += cost) });
+    const timeouts: Array<number | undefined> = [];
+    const resolved = vi.fn();
+    const service = new RenderCacheService({
+      ui: createUiMock(),
+      renderer: createRendererMock(),
+      onImageStatsResolved: resolved,
+      windowLike: {
+        setTimeout,
+        requestIdleCallback(callback, options) {
+          timeouts.push(options?.timeout);
+          queueMicrotask(() => callback({ didTimeout, timeRemaining: () => remaining }));
+          return timeouts.length;
+        }
+      }
+    });
+
+    service.requestImageStats(session, session.state);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(timeouts).toEqual([250, ...Array(slots - 1).fill(0)]);
+    expect(resolved).toHaveBeenCalledTimes(1);
+    expect(service.getCachedImageStats(session.id, session.state)?.channels[0]).toMatchObject({ min: 2, max: 2 });
+  });
+
+  it('keeps the initial fallback delay and cancels a pending timer between analysis slices', async () => {
+    const session = createSession('session-1', createDecodedImage(1024, 9 * 32, { Y: 2 }));
+    vi.stubGlobal('performance', { now: () => 0 });
+    const delays: Array<number | undefined> = [];
+    const clearTimeout = vi.fn();
+    const resolved = vi.fn();
+    const service = new RenderCacheService({
+      ui: createUiMock(),
+      renderer: createRendererMock(),
+      onDisplayLuminanceRangeResolved: resolved,
+      windowLike: {
+        setTimeout: ((callback: () => void, delay?: number) => {
+          delays.push(delay);
+          if (delays.length === 1) {
+            queueMicrotask(callback);
+          }
+          return delays.length;
+        }) as typeof window.setTimeout,
+        clearTimeout
+      }
+    });
+
+    service.requestDisplayLuminanceRange(session, session.state);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(delays).toEqual([64, 0]);
+
+    service.discard(session.id);
+    expect(clearTimeout).toHaveBeenCalledWith(2);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(resolved).not.toHaveBeenCalled();
+    expect(service.getCachedLuminanceRange(session.id, session.state)).toBeNull();
+  });
+
   it('cancels superseded queued analysis jobs before writing caches or invoking callbacks', async () => {
     const session = createSession('session-1', createDecodedImage(3, 1, { R: 1, G: 4, B: 0 }));
     const firstState = {

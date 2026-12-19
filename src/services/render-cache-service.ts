@@ -208,6 +208,9 @@ export interface RenderCacheWindowLike {
   clearTimeout?: typeof window.clearTimeout;
   requestIdleCallback?: (callback: IdleCallbackLike, options?: { timeout?: number }) => number;
   cancelIdleCallback?: (handle: number) => void;
+  scheduler?: {
+    postTask(callback: () => void, options: { priority: 'background'; signal: AbortSignal }): Promise<void>;
+  };
 }
 
 interface PendingDisplayLuminanceRangeJob {
@@ -275,6 +278,8 @@ const DISPLAY_LUMINANCE_RANGE_IDLE_TIMEOUT_MS = 250;
 const DISPLAY_LUMINANCE_RANGE_IDLE_FALLBACK_DELAY_MS = 64;
 const SPECTRAL_RGB_PREWARM_IDLE_TIMEOUT_MS = 500;
 const DEFAULT_ANALYSIS_COMPUTE_CHUNK_SIZE = 32_768;
+const ANALYSIS_SLICE_MS = 2;
+const MAX_CHUNKS_PER_SLICE = 8;
 const ANALYSIS_CACHE_ENTRY_OVERHEAD_BYTES = 64;
 const ANALYSIS_CACHE_NUMBER_BYTES = Float64Array.BYTES_PER_ELEMENT;
 const ANALYSIS_CACHE_CHAR_BYTES = 2;
@@ -991,7 +996,7 @@ export class RenderCacheService implements Disposable {
 
           await this.waitForNextPaint(job.controller.signal);
           this.throwIfAnalysisJobAborted(job);
-          await this.waitForIdleSlot(DISPLAY_LUMINANCE_RANGE_IDLE_TIMEOUT_MS, job.controller.signal);
+          const deadline = await this.waitForIdleSlot(DISPLAY_LUMINANCE_RANGE_IDLE_TIMEOUT_MS, job.controller.signal);
           this.throwIfAnalysisJobAborted(job);
 
           if (!this.isDisplayLuminanceRangeJobCurrent(job)) {
@@ -999,17 +1004,7 @@ export class RenderCacheService implements Disposable {
             continue;
           }
 
-          const range = await this.getOrComputeDisplayLuminanceRangeAsync(
-            job.layer,
-            job.width,
-            job.height,
-            job.displaySelection,
-            job.visualizationMode,
-            job.maskInvalidStokesVectors,
-            job.spectralRgbGroupingEnabled,
-            job.channelRecognitionNameRules,
-            job.controller.signal
-          );
+          const range = await this.getOrComputeDisplayLuminanceRangeAsync(job, deadline);
 
           if (!this.isDisplayLuminanceRangeJobCurrent(job)) {
             this.cancelDisplayLuminanceRangeJob(job, 'Display luminance range request became stale.');
@@ -1072,7 +1067,7 @@ export class RenderCacheService implements Disposable {
 
           await this.waitForNextPaint(job.controller.signal);
           this.throwIfAnalysisJobAborted(job);
-          await this.waitForIdleSlot(DISPLAY_LUMINANCE_RANGE_IDLE_TIMEOUT_MS, job.controller.signal);
+          const deadline = await this.waitForIdleSlot(DISPLAY_LUMINANCE_RANGE_IDLE_TIMEOUT_MS, job.controller.signal);
           this.throwIfAnalysisJobAborted(job);
 
           if (!this.isImageStatsJobCurrent(job)) {
@@ -1087,7 +1082,7 @@ export class RenderCacheService implements Disposable {
             job.displaySelection,
             job.visualizationMode,
             {
-              ...this.createAnalysisComputeOptions(job.controller.signal),
+              ...this.createAnalysisComputeOptions(job.controller.signal, deadline),
               maskInvalidStokesVectors: job.maskInvalidStokesVectors,
               spectralRgbGroupingEnabled: job.spectralRgbGroupingEnabled,
               channelRecognitionNameRules: job.channelRecognitionNameRules
@@ -1155,7 +1150,7 @@ export class RenderCacheService implements Disposable {
 
           await this.waitForNextPaint(job.controller.signal);
           this.throwIfAnalysisJobAborted(job);
-          await this.waitForIdleSlot(DISPLAY_LUMINANCE_RANGE_IDLE_TIMEOUT_MS, job.controller.signal);
+          const deadline = await this.waitForIdleSlot(DISPLAY_LUMINANCE_RANGE_IDLE_TIMEOUT_MS, job.controller.signal);
           this.throwIfAnalysisJobAborted(job);
 
           if (!this.isAutoExposureJobCurrent(job)) {
@@ -1171,7 +1166,7 @@ export class RenderCacheService implements Disposable {
             job.visualizationMode,
             job.percentile,
             {
-              ...this.createAnalysisComputeOptions(job.controller.signal),
+              ...this.createAnalysisComputeOptions(job.controller.signal, deadline),
               maskInvalidStokesVectors: job.maskInvalidStokesVectors,
               spectralRgbGroupingEnabled: job.spectralRgbGroupingEnabled,
               channelRecognitionNameRules: job.channelRecognitionNameRules
@@ -1316,11 +1311,47 @@ export class RenderCacheService implements Disposable {
     throwIfAborted(job.controller.signal, 'Render cache job was cancelled.');
   }
 
-  private createAnalysisComputeOptions(signal: AbortSignal) {
+  private createAnalysisComputeOptions(signal: AbortSignal, deadline: IdleDeadlineLike | undefined) {
+    let scheduler = this.windowLike?.scheduler;
+    let chunkStart = performance.now();
+    let sliceEnd = chunkStart + ANALYSIS_SLICE_MS;
+    let chunks = 1;
+
     return {
       signal,
       chunkSize: this.analysisChunkSize,
-      yieldControl: () => this.waitForIdleSlot(0, signal)
+      yieldControl: async () => {
+        // After the initial paint and idle wait, yield to foreground work at
+        // every chunk boundary if we can resume without a new idle period.
+        if (typeof scheduler?.postTask === 'function') {
+          try {
+            await scheduler.postTask(() => undefined, { priority: 'background', signal });
+            return;
+          } catch {
+            throwIfAborted(signal, 'Render cache job was cancelled.');
+            scheduler = undefined;
+          }
+        }
+
+        // Keep checking cancellation between chunks, but avoid another idle
+        // callback or timer if a similar chunk still fits in this slice.
+        const now = performance.now();
+        const chunkMs = now - chunkStart;
+        if (
+          chunks < MAX_CHUNKS_PER_SLICE &&
+          now + chunkMs < sliceEnd &&
+          (!deadline || (!deadline.didTimeout && deadline.timeRemaining() > 1 + chunkMs))
+        ) {
+          chunkStart = now;
+          chunks += 1;
+          return;
+        }
+
+        deadline = await this.waitForIdleSlot(0, signal);
+        chunkStart = performance.now();
+        sliceEnd = chunkStart + ANALYSIS_SLICE_MS;
+        chunks = 1;
+      }
     };
   }
 
@@ -2148,16 +2179,14 @@ export class RenderCacheService implements Disposable {
   }
 
   private async getOrComputeDisplayLuminanceRangeAsync(
-    layer: DecodedLayer,
-    width: number,
-    height: number,
-    selection: DisplaySelection | null,
-    visualizationMode: ViewerSessionState['visualizationMode'],
-    maskInvalidStokesVectors: boolean | undefined,
-    spectralRgbGroupingEnabled: boolean | undefined,
-    channelRecognitionNameRules: ChannelRecognitionNameRules | undefined,
-    signal: AbortSignal
+    job: PendingDisplayLuminanceRangeJob,
+    deadline: IdleDeadlineLike | undefined
   ): Promise<DisplayLuminanceRange | null> {
+    const {
+      layer, width, height, displaySelection: selection, visualizationMode,
+      maskInvalidStokesVectors, spectralRgbGroupingEnabled, channelRecognitionNameRules
+    } = job;
+    const signal = job.controller.signal;
     throwIfAborted(signal, 'Render cache job was cancelled.');
     const selectionKey = serializeDisplaySelectionLuminanceKey(
       selection,
@@ -2185,7 +2214,7 @@ export class RenderCacheService implements Disposable {
       selection,
       visualizationMode,
       {
-        ...this.createAnalysisComputeOptions(signal),
+        ...this.createAnalysisComputeOptions(signal, deadline),
         maskInvalidStokesVectors,
         spectralRgbGroupingEnabled,
         channelRecognitionNameRules
@@ -2250,7 +2279,7 @@ export class RenderCacheService implements Disposable {
     });
   }
 
-  private waitForIdleSlot(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  private waitForIdleSlot(timeoutMs: number, signal?: AbortSignal): Promise<IdleDeadlineLike | undefined> {
     throwIfAborted(this.abortController.signal, 'Render cache service has been disposed.');
     if (signal) {
       throwIfAborted(signal, 'Render cache job was cancelled.');
@@ -2258,7 +2287,7 @@ export class RenderCacheService implements Disposable {
 
     const windowLike = this.windowLike;
     if (!windowLike) {
-      return Promise.resolve();
+      return Promise.resolve(undefined);
     }
 
     return new Promise((resolve) => {
@@ -2266,26 +2295,26 @@ export class RenderCacheService implements Disposable {
         const handle = windowLike.setTimeout(
           () => {
             cleanupAbort();
-            resolve();
+            resolve(undefined);
           },
           Math.max(0, Math.min(timeoutMs, DISPLAY_LUMINANCE_RANGE_IDLE_FALLBACK_DELAY_MS))
         );
         const cleanupAbort = this.bindAbortRejection(() => {
           windowLike.clearTimeout?.(handle);
         }, () => {
-          resolve();
+          resolve(undefined);
         }, signal);
         return;
       }
 
-      const handle = windowLike.requestIdleCallback(() => {
+      const handle = windowLike.requestIdleCallback((deadline) => {
         cleanupAbort();
-        resolve();
+        resolve(deadline);
       }, { timeout: timeoutMs });
       const cleanupAbort = this.bindAbortRejection(() => {
         windowLike.cancelIdleCallback?.(handle);
       }, () => {
-        resolve();
+        resolve(undefined);
       }, signal);
     });
   }
