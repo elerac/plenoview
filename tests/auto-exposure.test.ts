@@ -11,6 +11,56 @@ import {
 } from './helpers/state-fixtures';
 
 describe('display auto exposure', () => {
+  it('matches sorted ranks across repeated magnitudes in sync and chunked selection', async () => {
+    const samples = [9, 2, 0, 4, -2, 9, 3, 4, 4, 1, 2, 7, -4, 4, 9, 1, 0, 2];
+    const sorted = samples.map(Math.abs).filter(Boolean).sort((a, b) => a - b);
+    const layer = createLayerFromChannels({ Y: samples });
+    const selection = createChannelMonoSelection('Y');
+
+    for (const percentile of [1, 10, 25, 40, 50, 75, 85, 99.5, 100]) {
+      const expected = sorted[Math.floor((sorted.length - 1) * (percentile / 100))];
+      const args = [layer, samples.length, 1, selection, 'rgb', percentile] as const;
+      expect(computeDisplaySelectionAutoExposure(...args).scalar).toBe(expected);
+      const result = await computeDisplaySelectionAutoExposureAsync(...args, {
+        chunkSize: 3,
+        yieldControl: async () => undefined
+      });
+      expect(result.scalar).toBe(expected);
+    }
+  });
+
+  it('selects the percentile of a constant image in a single partition pass', async () => {
+    const layer = createLayerFromChannels({ Y: new Float32Array(256).fill(4) });
+    let yields = 0;
+    const result = await computeDisplaySelectionAutoExposureAsync(
+      layer, 256, 1, createChannelMonoSelection('Y'), 'rgb', 99.5,
+      { chunkSize: 64, yieldControl: async () => { yields += 1; } }
+    );
+    expect(result.scalar).toBe(4);
+    // Four chunks each for collecting magnitudes and selecting the percentile.
+    expect(yields).toBeLessThanOrEqual(6);
+  });
+
+  it('aborts while partitioning a large group of identical magnitudes', async () => {
+    const layer = createLayerFromChannels({ Y: new Float32Array(8).fill(4) });
+    const controller = new AbortController();
+    let yields = 0;
+    await expect(computeDisplaySelectionAutoExposureAsync(
+      layer, 8, 1, createChannelMonoSelection('Y'), 'rgb', 99.5,
+      {
+        signal: controller.signal,
+        chunkSize: 4,
+        yieldControl: async () => {
+          // The first yield collects magnitudes and the second partitions them.
+          yields += 1;
+          if (yields === 2) {
+            controller.abort();
+          }
+        }
+      }
+    )).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('computes auto exposure from the lower-rank 99.5th percentile rgb absolute max scalar', () => {
     const layer = createLayerFromChannels({
       R: [-1, -2, -4, -8, -1000],

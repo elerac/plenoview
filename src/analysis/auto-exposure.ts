@@ -23,8 +23,6 @@ export const AUTO_EXPOSURE_PERCENTILE_MIN = 1;
 export const AUTO_EXPOSURE_PERCENTILE_MAX = 100;
 export const AUTO_EXPOSURE_PERCENTILE_STEP = 0.1;
 export const AUTO_EXPOSURE_SOURCE = 'rgbAbsMax' as const;
-export const AUTO_EXPOSURE_MIN_EV = DEFAULT_EXPOSURE_RANGE.minEv;
-export const AUTO_EXPOSURE_MAX_EV = DEFAULT_EXPOSURE_RANGE.maxEv;
 export const AUTO_EXPOSURE_PREVIEW_MAX_EDGE = 256;
 
 export interface AutoExposureResult {
@@ -135,8 +133,7 @@ export function computeDisplaySelectionAutoExposure(
   }
 
   const percentileIndex = resolveAutoExposurePercentileIndex(scalarCount, percentile);
-  const sortedScalars = scalars.subarray(0, scalarCount);
-  return createAutoExposureResult(selectKthFloat32(sortedScalars, scalarCount, percentileIndex), percentile);
+  return createAutoExposureResult(selectKthFloat32(scalars, scalarCount, percentileIndex), percentile);
 }
 
 export function computeDisplaySelectionAutoExposurePreview(
@@ -189,8 +186,7 @@ export function computeDisplaySelectionAutoExposurePreview(
   }
 
   const percentileIndex = resolveAutoExposurePercentileIndex(scalarCount, percentile);
-  const sortedScalars = scalars.subarray(0, scalarCount);
-  return createAutoExposureResult(selectKthFloat32(sortedScalars, scalarCount, percentileIndex), percentile);
+  return createAutoExposureResult(selectKthFloat32(scalars, scalarCount, percentileIndex), percentile);
 }
 
 export async function computeDisplaySelectionAutoExposureAsync(
@@ -241,7 +237,7 @@ export async function computeDisplaySelectionAutoExposureAsync(
 
   const percentileIndex = resolveAutoExposurePercentileIndex(scalarCount, percentile);
   const selectedScalar = await selectKthFloat32Async(
-    scalars.subarray(0, scalarCount),
+    scalars,
     scalarCount,
     percentileIndex,
     options

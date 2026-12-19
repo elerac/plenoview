@@ -33,27 +33,8 @@ export function throwIfCooperativeComputeAborted(options: CooperativeComputeOpti
 }
 
 export function selectKthFloat32(values: Float32Array, count: number, kth: number): number {
-  if (count <= 0) {
-    return 1;
-  }
-
-  let left = 0;
-  let right = count - 1;
-  const target = Math.min(right, Math.max(0, kth));
-
-  while (left < right) {
-    const pivotIndex = partitionFloat32(values, left, right, Math.floor((left + right) / 2));
-    if (target === pivotIndex) {
-      return values[pivotIndex] ?? 1;
-    }
-    if (target < pivotIndex) {
-      right = pivotIndex - 1;
-    } else {
-      left = pivotIndex + 1;
-    }
-  }
-
-  return values[left] ?? 1;
+  // An unbounded chunk runs the entire selection without yielding.
+  return selectFloat32Chunks(values, count, kth, Infinity).next().value ?? 1;
 }
 
 export async function selectKthFloat32Async(
@@ -62,6 +43,23 @@ export async function selectKthFloat32Async(
   kth: number,
   options: CooperativeComputeOptions
 ): Promise<number> {
+  const chunks = selectFloat32Chunks(values, count, kth, normalizeComputeChunkSize(options.chunkSize));
+  while (true) {
+    throwIfCooperativeComputeAborted(options);
+    const step = chunks.next();
+    if (step.done) {
+      return step.value;
+    }
+    await (options.yieldControl ?? yieldToEventLoop)();
+  }
+}
+
+function* selectFloat32Chunks(
+  values: Float32Array,
+  count: number,
+  kth: number,
+  chunkSize: number
+): Generator<void, number> {
   if (count <= 0) {
     return 1;
   }
@@ -71,27 +69,40 @@ export async function selectKthFloat32Async(
   const target = Math.min(right, Math.max(0, kth));
 
   while (left < right) {
-    throwIfCooperativeComputeAborted(options);
-
-    const pivotIndex = await partitionFloat32Async(
-      values,
-      left,
-      right,
-      Math.floor((left + right) / 2),
-      options
-    );
-    if (target === pivotIndex) {
-      return values[pivotIndex] ?? 1;
+    const pivot = values[Math.floor((left + right) / 2)];
+    // Group equal values together so a flat image takes just one pass.
+    // The ranges before, within and after [equalStart, equalEnd) are <, = and > pivot.
+    let equalStart = left;
+    let equalEnd = left;
+    for (let start = left; start <= right; start += chunkSize) {
+      if (start > left) {
+        yield;
+      }
+      const end = Math.min(start + chunkSize, right + 1);
+      for (let index = start; index < end; index += 1) {
+        const value = values[index];
+        if (value > pivot) {
+          continue;
+        }
+        swapFloat32(values, index, equalEnd);
+        if (value < pivot) {
+          swapFloat32(values, equalEnd, equalStart);
+          equalStart += 1;
+        }
+        equalEnd += 1;
+      }
     }
-    if (target < pivotIndex) {
-      right = pivotIndex - 1;
+
+    if (target < equalStart) {
+      right = equalStart - 1;
+    } else if (target >= equalEnd) {
+      left = equalEnd;
     } else {
-      left = pivotIndex + 1;
+      return pivot;
     }
   }
 
-  throwIfCooperativeComputeAborted(options);
-  return values[left] ?? 1;
+  return values[left];
 }
 
 function normalizeComputeChunkSize(value: number | undefined): number {
@@ -106,56 +117,12 @@ function yieldToEventLoop(): Promise<void> {
   });
 }
 
-function partitionFloat32(values: Float32Array, left: number, right: number, pivotIndex: number): number {
-  const pivotValue = values[pivotIndex] ?? 0;
-  swapFloat32(values, pivotIndex, right);
-  let storeIndex = left;
-
-  for (let index = left; index < right; index += 1) {
-    if ((values[index] ?? 0) < pivotValue) {
-      swapFloat32(values, storeIndex, index);
-      storeIndex += 1;
-    }
-  }
-
-  swapFloat32(values, right, storeIndex);
-  return storeIndex;
-}
-
-async function partitionFloat32Async(
-  values: Float32Array,
-  left: number,
-  right: number,
-  pivotIndex: number,
-  options: CooperativeComputeOptions
-): Promise<number> {
-  const pivotValue = values[pivotIndex] ?? 0;
-  swapFloat32(values, pivotIndex, right);
-  let storeIndex = left;
-  const totalCount = right - left;
-
-  for (let index = left; index < right; index += 1) {
-    if ((values[index] ?? 0) < pivotValue) {
-      swapFloat32(values, storeIndex, index);
-      storeIndex += 1;
-    }
-
-    const yieldPromise = maybeYieldCooperativeCompute(index - left + 1, totalCount, options);
-    if (yieldPromise) {
-      await yieldPromise;
-    }
-  }
-
-  swapFloat32(values, right, storeIndex);
-  return storeIndex;
-}
-
 function swapFloat32(values: Float32Array, a: number, b: number): void {
   if (a === b) {
     return;
   }
 
-  const tmp = values[a] ?? 0;
-  values[a] = values[b] ?? 0;
+  const tmp = values[a];
+  values[a] = values[b];
   values[b] = tmp;
 }
