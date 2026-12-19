@@ -23,10 +23,9 @@ import { sameChannelRecognitionNameRules } from '../channel-recognition-name-rul
 import { sameViewerPaneLayout } from '../viewer-pane-layout';
 import {
   buildExportTarget,
-  buildExportBatchTarget,
+  createSessionListSelector,
   buildChannelThumbnailItems,
   buildLayerOptions,
-  buildOpenedImageOptions,
   getViewerColormapOptions,
   selectActiveColormapLut,
   selectActiveDisplayLuminanceRange,
@@ -76,9 +75,8 @@ export const enum ViewerUiInvalidationFlags {
 
 export function createViewerUiSnapshotSelector(): (state: ViewerAppState) => ViewerUiSnapshot {
   const selectColormapOptions = createColormapOptionsSelector();
-  const selectOpenedImageOptions = createOpenedImageOptionsSelector();
+  const selectSessionLists = createSessionListSelector();
   const selectExportTarget = createExportTargetSelector();
-  const selectExportBatchTarget = createExportBatchTargetSelector();
   const selectLayerOptions = createLayerOptionsSelector();
   const selectMetadata = createMetadataSelector();
   const selectRgbGroupChannelNames = createRgbGroupChannelNamesSelector();
@@ -113,9 +111,8 @@ export function createViewerUiSnapshotSelector(): (state: ViewerAppState) => Vie
       exposureRange: state.exposureRange,
       rulersVisible: state.rulersVisible,
       activeSessionId: state.activeSessionId,
-      openedImageOptions: selectOpenedImageOptions(state),
+      ...selectSessionLists(state),
       exportTarget: selectExportTarget(activeSession),
-      exportBatchTarget: selectExportBatchTarget(state),
       exposureEv: state.sessionState.exposureEv,
       displayGamma: state.sessionState.displayGamma,
       colormapExposureEv: state.sessionState.colormapExposureEv,
@@ -368,19 +365,6 @@ function createColormapOptionsSelector(): (state: ViewerAppState) => Array<{ id:
   };
 }
 
-function createOpenedImageOptionsSelector(): (state: ViewerAppState) => ReturnType<typeof buildOpenedImageOptions> {
-  let previousResult: ReturnType<typeof buildOpenedImageOptions> = [];
-  return (state) => {
-    const nextOptions = buildOpenedImageOptions(state);
-    if (sameOpenedImageOptions(previousResult, nextOptions)) {
-      return previousResult;
-    }
-
-    previousResult = nextOptions;
-    return previousResult;
-  };
-}
-
 function createExportTargetSelector(): (session: ReturnType<typeof selectActiveSession>) => ReturnType<typeof buildExportTarget> {
   let previousSession: ReturnType<typeof selectActiveSession> | undefined;
   let previousResult: ReturnType<typeof buildExportTarget> = null;
@@ -396,19 +380,6 @@ function createExportTargetSelector(): (session: ReturnType<typeof selectActiveS
     }
 
     previousSession = session;
-    previousResult = nextResult;
-    return previousResult;
-  };
-}
-
-function createExportBatchTargetSelector(): (state: ViewerAppState) => ReturnType<typeof buildExportBatchTarget> {
-  let previousResult: ReturnType<typeof buildExportBatchTarget> = null;
-  return (state) => {
-    const nextResult = buildExportBatchTarget(state);
-    if (sameExportBatchTarget(previousResult, nextResult)) {
-      return previousResult;
-    }
-
     previousResult = nextResult;
     return previousResult;
   };

@@ -81,6 +81,16 @@ describe('path-aware opened image labels', () => {
     ])).toEqual(['hoge/image.exr', 'hoge/image.exr (2)']);
   });
 
+  it('stops at the shortest unique suffix separately for paths of different depths', () => {
+    expect(buildPathAwareOpenedImageLabels([
+      { fallbackLabel: 'image.exr', sourceDetail: 'a/image.exr' },
+      { fallbackLabel: 'image.exr (2)', sourceDetail: 'a/image.exr' },
+      { fallbackLabel: 'image.exr (3)', sourceDetail: 'x/a/image.exr' },
+      { fallbackLabel: 'image.exr (4)', sourceDetail: 'y/a/image.exr' },
+      { fallbackLabel: 'image.exr (5)', sourceDetail: 'y/b/image.exr' }
+    ])).toEqual(['a/image.exr', 'a/image.exr (2)', 'x/a/image.exr', 'y/a/image.exr', 'b/image.exr']);
+  });
+
   it('uses numeric fallback only for duplicate basenames without path context', () => {
     expect(buildPathAwareOpenedImageLabels([
       { fallbackLabel: 'image.exr', sourceDetail: 'image.exr' },

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { pendingResource, successResource } from '../src/async-resource';
 import { createInitialViewerAppState } from '../src/app/viewer-app-core';
+import { buildExportBatchTarget } from '../src/app/viewer-app-selectors';
 import { buildChannelViewItems } from '../src/channel-view-items';
 import { createDefaultChannelRecognitionSettings } from '../src/channel-recognition-settings';
 import {
@@ -842,8 +843,106 @@ describe('viewer app lanes', () => {
 
     expect(after).toBe(before);
     expect(after.openedImageOptions).toBe(before.openedImageOptions);
+    expect(after.exportBatchTarget).toBe(before.exportBatchTarget);
     expect(after.layerOptions).toBe(before.layerOptions);
     expect(after.metadata).toBe(before.metadata);
+  });
+
+  it('reuses batch channels across selection and order changes and refreshes reloaded layers', () => {
+    const select = createViewerUiSnapshotSelector();
+    const state = createActiveState();
+    const second = createSession('second', createDecodedImage(['R', 'G', 'B', 'Z']));
+    state.sessions.push(second);
+    const before = select(state);
+    const changed = {
+      ...state,
+      sessionState: { ...state.sessionState, displaySelection: createChannelMonoSelection('R') }
+    };
+    const after = select(changed);
+    expect(after.exportBatchTarget).toEqual(buildExportBatchTarget(changed));
+    expect(after.exportBatchTarget?.files[0].channels).toBe(before.exportBatchTarget?.files[0].channels);
+    expect(hasUiFlag(computeViewerUiInvalidation(before, after), ViewerUiInvalidationFlags.ExportBatchTarget)).toBe(true);
+
+    const reordered = {
+      ...changed,
+      sessions: [
+        { ...second, state: { ...second.state, displaySelection: createChannelMonoSelection('Z') } },
+        state.sessions[0]
+      ]
+    };
+    const moved = select(reordered);
+    expect(moved.exportBatchTarget).toEqual(buildExportBatchTarget(reordered));
+    expect(moved.exportBatchTarget?.files[0].channels).toBe(before.exportBatchTarget?.files[1].channels);
+    const reloaded = {
+      ...reordered,
+      sessions: [{ ...second, decoded: createDecodedImage(['Y']) }, state.sessions[0]]
+    };
+    expect(select(reloaded).exportBatchTarget).toEqual(buildExportBatchTarget(reloaded));
+    expect(select(createInitialViewerAppState()).exportBatchTarget).toBeNull();
+  });
+
+  it('invalidates batch channels for recognition settings, name rules and Stokes visibility', () => {
+    const select = createViewerUiSnapshotSelector();
+    const state = createActiveState();
+    state.sessions.push(createSession('stokes', createDecodedImage(['S0', 'S1', 'S2', 'S3'])));
+    const before = select(state);
+    const disabled = {
+      ...state,
+      channelRecognitionSettings: { ...state.channelRecognitionSettings, 'component.rgb': false }
+    };
+    expect(select(disabled).exportBatchTarget).toEqual(buildExportBatchTarget(disabled));
+    expect(select(disabled).exportBatchTarget).not.toBe(before.exportBatchTarget);
+
+    select(state);
+    const renamed = {
+      ...state,
+      channelRecognitionNameRules: {
+        ...state.channelRecognitionNameRules,
+        'component.rgb': { pattern: '^(?:(?<r>Red)|(?<g>Green)|(?<b>Blue)|(?<a>Alpha))$' }
+      }
+    };
+    expect(select(renamed).exportBatchTarget).toEqual(buildExportBatchTarget(renamed));
+    expect(select(renamed).exportBatchTarget).not.toEqual(before.exportBatchTarget);
+
+    select(state);
+    const hidden = {
+      ...state,
+      stokesParameterVisibility: { ...state.stokesParameterVisibility, aolp: false }
+    };
+    expect(select(hidden).exportBatchTarget).toEqual(buildExportBatchTarget(hidden));
+    expect(select(hidden).exportBatchTarget).not.toEqual(before.exportBatchTarget);
+  });
+
+  it('updates shared labels and effective layers while ignoring thumbnail-only batch changes', () => {
+    const select = createViewerUiSnapshotSelector();
+    const state = createActiveState();
+    const session = state.sessions[0];
+    session.source = { kind: 'url', url: '/a/frame.exr' };
+    session.decoded.layers.push(createLayerFromChannels({ Z: [1, 2] }, 'depth'));
+    const before = select(state);
+    const pending = {
+      ...state,
+      pendingOpenedImages: [{
+        id: 'pending',
+        filename: 'frame.exr',
+        displayName: 'frame.exr',
+        source: { kind: 'url' as const, url: '/b/frame.exr' },
+        fileSizeBytes: 10
+      }]
+    };
+    const reserved = select(pending);
+    expect(reserved.exportBatchTarget?.files).toHaveLength(1);
+    expect(reserved.exportBatchTarget?.files[0].label).toBe('a/frame.exr');
+    expect(reserved.exportBatchTarget?.files[0].channels).toBe(before.exportBatchTarget?.files[0].channels);
+    const thumbnail = select({
+      ...pending,
+      thumbnailsBySessionId: { [session.id]: successResource(session.id, 'new-thumbnail') }
+    });
+    expect(thumbnail.openedImageOptions[0].thumbnailDataUrl).toBe('new-thumbnail');
+    expect(thumbnail.exportBatchTarget).toBe(reserved.exportBatchTarget);
+    const depth = { ...state, sessionState: { ...state.sessionState, activeLayer: 1 } };
+    expect(select(depth).exportBatchTarget).toEqual(buildExportBatchTarget(depth));
+    expect(select(depth).exportBatchTarget?.files[0].activeLayer).toBe(1);
   });
 
   it('keeps probe readout memoized across pure view changes', () => {

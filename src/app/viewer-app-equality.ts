@@ -62,6 +62,10 @@ export function sameViewerSessionState(a: ViewerSessionState, b: ViewerSessionSt
 }
 
 export function sameOpenedImageOptions(a: ViewerOpenedImageOption[], b: ViewerOpenedImageOption[]): boolean {
+  if (a === b) {
+    return true;
+  }
+
   if (a.length !== b.length) {
     return false;
   }
@@ -151,9 +155,10 @@ export function sameExportBatchTarget(
   a: ExportImageBatchTarget | null,
   b: ExportImageBatchTarget | null
 ): boolean {
-  if (!a && !b) {
+  if (a === b) {
     return true;
   }
+
   if (!a || !b) {
     return false;
   }
@@ -210,6 +215,10 @@ function sameExportBatchChannels(
   a: ExportImageBatchTarget['files'][number]['channels'],
   b: ExportImageBatchTarget['files'][number]['channels']
 ): boolean {
+  if (a === b) {
+    return true;
+  }
+
   if (a.length !== b.length) {
     return false;
   }

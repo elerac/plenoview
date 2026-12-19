@@ -3,6 +3,7 @@ import { getSuccessValue, idleResource } from '../async-resource';
 import { cloneDisplaySelection, sameDisplaySelection } from '../display-model';
 import { resolveDisplayImageSize } from '../display-size';
 import { resolveDisplaySelectionForLayer } from '../display-selection';
+import { sameExportBatchTarget, sameOpenedImageOptions } from './viewer-app-equality';
 import {
   serializeChannelThumbnailContextKey,
   serializeChannelThumbnailRequestKey
@@ -15,6 +16,7 @@ import {
 import type {
   DisplayLuminanceRange,
   ExportImageBatchTarget,
+  ExportImageBatchFileTarget,
   ImageStats,
   OpenedImageSession,
   PendingOpenedImageReservation,
@@ -25,7 +27,8 @@ import type {
   ViewerAppState,
   ViewerChannelThumbnailItem,
   ViewerLayerOption,
-  ViewerOpenedImageOption
+  ViewerOpenedImageOption,
+  ViewerUiSnapshot
 } from './viewer-app-types';
 
 export function selectActiveSession(state: ViewerAppState): OpenedImageSession | null {
@@ -182,56 +185,126 @@ export function buildExportTarget(
   };
 }
 
+type SessionLists = Pick<ViewerUiSnapshot, 'openedImageOptions' | 'exportBatchTarget'>;
+type BatchLayer = Pick<ExportImageBatchFileTarget, 'channels' | 'displaySelection'>;
+type BatchLayerCache = WeakMap<string[], BatchLayer & {
+  requestedSelection: ViewerSessionState['displaySelection'];
+}>;
+
+// Both lists use the same path-aware labels. Cache only their inputs so that
+// hover and camera updates don't repeat work for every open file.
+export function createSessionListSelector(): (state: ViewerAppState) => SessionLists {
+  let previous: SessionLists = { openedImageOptions: [], exportBatchTarget: null };
+  let previousInputs: Pick<ViewerAppState,
+    'sessions' | 'activeSessionId' | 'pendingOpenedImages' | 'thumbnailsBySessionId' |
+    'stokesParameterVisibility' | 'spectralRgbGroupingEnabled' | 'channelRecognitionSettings' |
+    'channelRecognitionNameRules'
+  > & Pick<ViewerSessionState, 'activeLayer' | 'displaySelection'> | null = null;
+  let layers: BatchLayerCache = new WeakMap();
+
+  return (state) => {
+    const {
+      sessions, activeSessionId, pendingOpenedImages, thumbnailsBySessionId,
+      stokesParameterVisibility, spectralRgbGroupingEnabled, channelRecognitionSettings, channelRecognitionNameRules
+    } = state;
+    const { activeLayer, displaySelection } = state.sessionState;
+    if (
+      !previousInputs ||
+      previousInputs.stokesParameterVisibility !== stokesParameterVisibility ||
+      previousInputs.spectralRgbGroupingEnabled !== spectralRgbGroupingEnabled ||
+      previousInputs.channelRecognitionSettings !== channelRecognitionSettings ||
+      previousInputs.channelRecognitionNameRules !== channelRecognitionNameRules
+    ) {
+      layers = new WeakMap();
+    } else if (
+      previousInputs.sessions === sessions &&
+      previousInputs.activeSessionId === activeSessionId &&
+      previousInputs.pendingOpenedImages === pendingOpenedImages &&
+      previousInputs.thumbnailsBySessionId === thumbnailsBySessionId &&
+      previousInputs.activeLayer === activeLayer &&
+      sameDisplaySelection(previousInputs.displaySelection, displaySelection)
+    ) {
+      return previous;
+    }
+
+    const options = buildOpenedImageOptions(state);
+    const batch = assembleExportBatchTarget(state, options, layers);
+    previousInputs = {
+      sessions, activeSessionId, pendingOpenedImages, thumbnailsBySessionId, activeLayer, displaySelection,
+      stokesParameterVisibility, spectralRgbGroupingEnabled, channelRecognitionSettings, channelRecognitionNameRules
+    };
+    previous = {
+      openedImageOptions: sameOpenedImageOptions(previous.openedImageOptions, options) ? previous.openedImageOptions : options,
+      exportBatchTarget: sameExportBatchTarget(previous.exportBatchTarget, batch) ? previous.exportBatchTarget : batch
+    };
+    return previous;
+  };
+}
+
 export function buildExportBatchTarget(state: ViewerAppState): ExportImageBatchTarget | null {
+  return assembleExportBatchTarget(state, buildOpenedImageOptions(state));
+}
+
+function assembleExportBatchTarget(
+  state: ViewerAppState,
+  options: ViewerOpenedImageOption[],
+  layers?: BatchLayerCache
+): ExportImageBatchTarget | null {
   if (state.sessions.length === 0) {
     return null;
   }
 
-  const openedImageOptions = buildOpenedImageOptions(state);
-  const openedOptionsBySessionId = new Map(openedImageOptions.map((item) => [item.id, item]));
-
   return {
     archiveFilename: 'openexr-export.zip',
     activeSessionId: state.activeSessionId,
-    files: state.sessions.map((session) => {
-      const option = openedOptionsBySessionId.get(session.id);
+    files: state.sessions.map((session, index) => {
+      // Open sessions precede pending reservations in buildOpenedImageOptions.
+      const option = options[index];
       const effectiveState = session.id === state.activeSessionId ? state.sessionState : session.state;
-      const layer = session.decoded.layers[effectiveState.activeLayer] ?? null;
-      const displaySelection = layer
-        ? resolveDisplaySelectionForLayer(layer.channelNames, effectiveState.displaySelection, {
-            stokesParameterVisibility: state.stokesParameterVisibility,
-            spectralRgbGroupingEnabled: state.spectralRgbGroupingEnabled,
-            channelRecognitionSettings: state.channelRecognitionSettings,
-            channelRecognitionNameRules: state.channelRecognitionNameRules
-          })
-        : effectiveState.displaySelection;
+      const layer = session.decoded.layers[effectiveState.activeLayer];
+      const { displaySelection, channels } = layer
+        ? resolveBatchLayer(layer.channelNames, effectiveState.displaySelection, state, layers)
+        : { displaySelection: cloneDisplaySelection(effectiveState.displaySelection), channels: [] };
       return {
         sessionId: session.id,
         filename: session.filename,
-        label: option?.label ?? session.displayName,
+        label: option.label,
         sourcePath: getBatchExportSourcePath(session),
-        thumbnailDataUrl: option?.thumbnailDataUrl ?? null,
+        thumbnailDataUrl: option.thumbnailDataUrl,
         activeLayer: effectiveState.activeLayer,
-        displaySelection: cloneDisplaySelection(displaySelection),
-        channels: layer
-          ? buildChannelViewItems(layer.channelNames, {
-              stokesParameterVisibility: state.stokesParameterVisibility,
-              spectralRgbGroupingEnabled: state.spectralRgbGroupingEnabled,
-              channelRecognitionSettings: state.channelRecognitionSettings,
-              channelRecognitionNameRules: state.channelRecognitionNameRules
-            }).map((item) => ({
-              value: item.value,
-              label: item.label,
-              selectionKey: item.selectionKey,
-              selection: cloneDisplaySelection(item.selection) ?? item.selection,
-              swatches: [...item.swatches],
-              mergedOrder: item.mergedOrder,
-              splitOrder: item.splitOrder
-            }))
-          : []
+        displaySelection,
+        channels
       };
     })
   };
+}
+
+function resolveBatchLayer(
+  channelNames: string[],
+  requestedSelection: ViewerSessionState['displaySelection'],
+  state: ViewerAppState,
+  layers?: BatchLayerCache
+): BatchLayer {
+  // The channel-name array is immutable for a decoded layer. Keep no references
+  // to the session, its file, or any pixels in the cached value.
+  const cached = layers?.get(channelNames);
+  if (cached && sameDisplaySelection(cached.requestedSelection, requestedSelection)) {
+    return cached;
+  }
+
+  const displaySelection = cloneDisplaySelection(resolveDisplaySelectionForLayer(channelNames, requestedSelection, state));
+  const channels = cached?.channels ?? buildChannelViewItems(channelNames, state).map((item) => ({
+    value: item.value,
+    label: item.label,
+    selectionKey: item.selectionKey,
+    selection: cloneDisplaySelection(item.selection) ?? item.selection,
+    swatches: [...item.swatches],
+    mergedOrder: item.mergedOrder,
+    splitOrder: item.splitOrder
+  }));
+  const result = { requestedSelection, displaySelection, channels };
+  layers?.set(channelNames, result);
+  return result;
 }
 
 export function buildLayerOptions(session: OpenedImageSession | null): ViewerLayerOption[] {
@@ -384,7 +457,6 @@ export function buildPathAwareOpenedImageLabels(
     const fallbackBaseName = stripDuplicateSuffix(source.fallbackLabel.trim());
     return {
       index,
-      fallbackLabel: source.fallbackLabel,
       duplicateSuffix: getDuplicateSuffix(source.fallbackLabel),
       segments,
       baseName: segments[segments.length - 1] ?? fallbackBaseName
@@ -404,15 +476,26 @@ export function buildPathAwareOpenedImageLabels(
       continue;
     }
 
-    for (const entry of group) {
-      if (entry.segments.length < 2) {
-        labels[entry.index] = entry.fallbackLabel;
-        continue;
+    // Count each suffix once per depth. Only collisions need a longer path.
+    let unresolved = group.filter((entry) => entry.segments.length >= 2);
+    for (let depth = 2; unresolved.length > 0; depth += 1) {
+      const counts = new Map<string, number>();
+      for (const { index, segments } of unresolved) {
+        const suffix = segments.slice(-depth).join('/');
+        labels[index] = suffix;
+        counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
       }
 
-      const uniqueSuffix = findShortestUniquePathSuffix(entry.segments, group.map((item) => item.segments));
-      const pathLabel = uniqueSuffix ?? entry.segments.join('/');
-      labels[entry.index] = uniqueSuffix ? pathLabel : `${pathLabel}${entry.duplicateSuffix}`;
+      unresolved = unresolved.filter(({ index, segments, duplicateSuffix }) => {
+        if (counts.get(labels[index]) === 1) {
+          return false;
+        }
+        if (segments.length === depth) {
+          labels[index] += duplicateSuffix;
+          return false;
+        }
+        return true;
+      });
     }
   }
 
@@ -457,32 +540,6 @@ function stripDuplicateSuffix(label: string): string {
 
 function getDuplicateSuffix(label: string): string {
   return label.match(/ \(\d+\)$/)?.[0] ?? '';
-}
-
-function findShortestUniquePathSuffix(
-  segments: string[],
-  groupSegments: string[][]
-): string | null {
-  for (let segmentCount = 2; segmentCount <= segments.length; segmentCount += 1) {
-    const suffix = buildPathSuffix(segments, segmentCount);
-    const matchingCount = groupSegments.reduce((count, currentSegments) => {
-      return count + (buildPathSuffix(currentSegments, segmentCount) === suffix ? 1 : 0);
-    }, 0);
-
-    if (matchingCount === 1) {
-      return suffix;
-    }
-  }
-
-  return null;
-}
-
-function buildPathSuffix(segments: string[], segmentCount: number): string | null {
-  if (segments.length < segmentCount) {
-    return null;
-  }
-
-  return segments.slice(segments.length - segmentCount).join('/');
 }
 
 function buildLayerPanelLabel(name: string | null, channelNames: string[], index: number): string {
