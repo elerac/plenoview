@@ -112,7 +112,6 @@ interface BatchPreviewCandidate {
 }
 
 type ExportBatchRegionSelection = ExportScreenshotRegionItem | null;
-type ExportBatchSelectionApplyMode = 'default' | 'remembered' | 'current';
 
 interface RememberedExportBatchSelection {
   mode: ExportBatchDialogMode;
@@ -229,10 +228,6 @@ export class ExportImageBatchDialogController implements Disposable {
     this.disposables.dispose();
   }
 
-  hasTarget(): boolean {
-    return Boolean(this.target && this.target.files.length > 0);
-  }
-
   isOpen(): boolean {
     return this.open;
   }
@@ -276,7 +271,8 @@ export class ExportImageBatchDialogController implements Disposable {
       return;
     }
 
-    this.target = target ? cloneExportBatchTarget(target) : null;
+    // The viewer publishes immutable targets. Never build a hidden file × channel matrix.
+    this.target = target;
     if (!this.target) {
       this.abortPreviewWork({ clearCache: true });
       this.close(false);
@@ -286,17 +282,18 @@ export class ExportImageBatchDialogController implements Disposable {
 
     if (!this.open) {
       this.includeSplitRgbChannels = false;
-      this.abortPreviewWork({ clearCache: true });
-      this.applyTarget(this.target);
-    } else {
-      this.abortPreviewWork({ clearCache: true });
-      if (!targetHasSplitChannelViews(this.target)) {
-        this.includeSplitRgbChannels = false;
-      }
-      this.applyCheckedSelection(this.target, 'current');
-      this.renderMatrix();
-      this.updateStatus();
+      return;
     }
+
+    this.abortPreviewWork({ clearCache: true });
+    if (!targetHasSplitChannelViews(this.target)) {
+      this.includeSplitRgbChannels = false;
+    }
+    this.checkedCellKeys = filterExportBatchCheckedCells(
+      this.target, this.checkedCellKeys, this.includeSplitRgbChannels, this.getSelectionRegions()
+    );
+    this.renderMatrix();
+    this.updateStatus();
   }
 
   openDialog(options: ExportImageBatchDialogOpenOptions = {}): void {
@@ -323,7 +320,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.setBusy(false);
     this.open = true;
     this.abortPreviewWork({ clearCache: true });
-    this.applyTarget(this.target, 'remembered');
+    this.applyTarget(this.target);
     this.setError(null);
     this.elements.exportBatchDialogBackdrop.classList.remove('hidden');
     this.elements.exportBatchArchiveFilenameInput.focus();
@@ -348,6 +345,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.setBusy(false);
     this.setError(null);
     this.elements.exportBatchDialogBackdrop.classList.add('hidden');
+    this.elements.exportBatchMatrix.replaceChildren();
     this.dialogMode = 'image';
     this.screenshotRegions = [];
     this.screenshotOutputScale = 1;
@@ -382,10 +380,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.rememberedSelection = rememberedSelection;
   }
 
-  private applyTarget(
-    target: ExportImageBatchTarget,
-    selectionApplyMode: ExportBatchSelectionApplyMode = 'default'
-  ): void {
+  private applyTarget(target: ExportImageBatchTarget): void {
     this.applyDialogMode();
     this.elements.exportBatchArchiveFilenameInput.value = this.dialogMode === 'screenshot'
       ? DEFAULT_SCREENSHOT_BATCH_ARCHIVE_FILENAME
@@ -417,44 +412,13 @@ export class ExportImageBatchDialogController implements Disposable {
       this.elements.exportBatchHeightInput.value = '';
       this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
     }
-    if (!targetHasSplitChannelViews(target)) {
-      this.includeSplitRgbChannels = false;
-    }
-    this.applyCheckedSelection(target, selectionApplyMode);
+    const remembered = this.resolveRememberedSelection(target);
+    this.includeSplitRgbChannels = remembered?.includeSplitRgbChannels ?? false;
+    this.checkedCellKeys = remembered?.checkedCellKeys ?? buildDefaultExportBatchCheckedCells(
+      target, this.includeSplitRgbChannels, this.getSelectionRegions()
+    );
     this.renderMatrix();
     this.updateStatus();
-  }
-
-  private applyCheckedSelection(
-    target: ExportImageBatchTarget,
-    selectionApplyMode: ExportBatchSelectionApplyMode
-  ): void {
-    if (selectionApplyMode === 'current') {
-      this.checkedCellKeys = filterExportBatchCheckedCells(
-        target,
-        this.checkedCellKeys,
-        this.includeSplitRgbChannels,
-        this.getSelectionRegions()
-      );
-      return;
-    }
-
-    if (selectionApplyMode === 'remembered') {
-      const remembered = this.resolveRememberedSelection(target);
-      if (remembered) {
-        this.includeSplitRgbChannels = remembered.includeSplitRgbChannels;
-        this.checkedCellKeys = remembered.checkedCellKeys;
-        return;
-      }
-
-      this.includeSplitRgbChannels = false;
-    }
-
-    this.checkedCellKeys = buildDefaultExportBatchCheckedCells(
-      target,
-      this.includeSplitRgbChannels,
-      this.getSelectionRegions()
-    );
   }
 
   private resolveRememberedSelection(
@@ -2230,22 +2194,6 @@ export function buildExportBatchChannelFilenameToken(label: string): string {
     .replace(/^\.+|\.+$/g, '');
 
   return token || 'channel';
-}
-
-function cloneExportBatchTarget(target: ExportImageBatchTarget): ExportImageBatchTarget {
-  return {
-    archiveFilename: target.archiveFilename,
-    activeSessionId: target.activeSessionId,
-    files: target.files.map((file) => ({
-      ...file,
-      displaySelection: cloneDisplaySelection(file.displaySelection),
-      channels: file.channels.map((channel) => ({
-        ...channel,
-        selection: cloneDisplaySelection(channel.selection) ?? channel.selection,
-        swatches: [...channel.swatches]
-      }))
-    }))
-  };
 }
 
 function buildScreenshotRegionItem(

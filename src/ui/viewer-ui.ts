@@ -27,9 +27,7 @@ import { ChannelThumbnailStrip } from './channel-thumbnail-strip';
 import { CollapsibleSectionsController } from './collapsible-sections';
 import { ColormapPanel } from './colormap-panel';
 import { DragDropController } from './drag-drop';
-import { ExportColormapDialogController } from './export-colormap-dialog';
-import { ExportImageBatchDialogController } from './export-image-batch-dialog';
-import { ExportImageDialogController } from './export-image-dialog';
+import type { ExportDialogs } from './export-dialogs';
 import { FolderLoadDialogController } from './folder-load-dialog';
 import { GlobalKeyboardController } from './global-keyboard-controller';
 import {
@@ -248,10 +246,6 @@ const unsupportedAppFullscreenHost: AppFullscreenHost = {
   }
 };
 
-function normalizeExportSaveResult(result: ExportSaveResult | void): ExportSaveResult {
-  return result ?? { status: 'saved' };
-}
-
 interface ScreenshotSelectionRegion {
   id: string;
   coordinateSpace: 'image' | 'viewport';
@@ -417,6 +411,13 @@ interface ChannelRecognitionRuleRowElements {
   error: HTMLElement;
 }
 
+type ExportDialogKind = 'image' | 'batch' | 'colormap';
+let exportDialogModule: typeof import('./export-dialogs') | undefined;
+
+export async function preloadExportDialogs(): Promise<typeof import('./export-dialogs')> {
+  return exportDialogModule ??= await import('./export-dialogs');
+}
+
 export class ViewerUi implements Disposable {
   private readonly disposables = new DisposableBag();
   private readonly elements: Elements;
@@ -434,9 +435,12 @@ export class ViewerUi implements Disposable {
   private readonly appFullscreenController: AppFullscreenController;
   private readonly globalKeyboardController: GlobalKeyboardController;
   private readonly windowPreviewController: WindowPreviewController;
-  private readonly exportImageDialog: ExportImageDialogController;
-  private readonly exportImageBatchDialog: ExportImageBatchDialogController;
-  private readonly exportColormapDialog: ExportColormapDialogController;
+  private exportDialogs: ExportDialogs | null = null;
+  private pendingExportDialog: { kind: ExportDialogKind } | null = null;
+  private exportBatchTarget: ExportImageBatchTarget | null = null;
+  private exportColormaps: Array<{ id: string; label: string }> = [];
+  private defaultExportColormapId = '';
+  private activeExportColormapId = '';
   private readonly folderLoadDialog: FolderLoadDialogController;
   private readonly probeReadoutController: ProbeReadoutController;
   private readonly spectralPlotPanel: SpectralPlotPanel;
@@ -641,20 +645,23 @@ export class ViewerUi implements Disposable {
       }
     }, resolvedAppFullscreenHost);
     this.globalKeyboardController = new GlobalKeyboardController(this.elements, {
-      isExportImageDialogOpen: () => this.exportImageDialog.isOpen(),
-      isExportImageDialogBusy: () => this.exportImageDialog.isBusy(),
+      isExportImageDialogOpen: () => this.pendingExportDialog?.kind === 'image' || Boolean(this.exportDialogs?.image.isOpen()),
+      isExportImageDialogBusy: () => Boolean(this.exportDialogs?.image.isBusy()),
       closeExportImageDialog: (restoreFocus) => {
-        this.exportImageDialog.cancel(restoreFocus);
+        this.pendingExportDialog = null;
+        this.exportDialogs?.image.cancel(restoreFocus);
       },
-      isExportImageBatchDialogOpen: () => this.exportImageBatchDialog.isOpen(),
-      isExportImageBatchDialogBusy: () => this.exportImageBatchDialog.isBusy(),
+      isExportImageBatchDialogOpen: () => this.pendingExportDialog?.kind === 'batch' || Boolean(this.exportDialogs?.batch.isOpen()),
+      isExportImageBatchDialogBusy: () => Boolean(this.exportDialogs?.batch.isBusy()),
       closeExportImageBatchDialog: (restoreFocus) => {
-        this.exportImageBatchDialog.close(restoreFocus);
+        this.pendingExportDialog = null;
+        this.exportDialogs?.batch.close(restoreFocus);
       },
-      isExportColormapDialogOpen: () => this.exportColormapDialog.isOpen(),
-      isExportColormapDialogBusy: () => this.exportColormapDialog.isBusy(),
+      isExportColormapDialogOpen: () => this.pendingExportDialog?.kind === 'colormap' || Boolean(this.exportDialogs?.colormap.isOpen()),
+      isExportColormapDialogBusy: () => Boolean(this.exportDialogs?.colormap.isBusy()),
       closeExportColormapDialog: (restoreFocus) => {
-        this.exportColormapDialog.close(restoreFocus);
+        this.pendingExportDialog = null;
+        this.exportDialogs?.colormap.close(restoreFocus);
       },
       isScreenshotSelectionActive: () => this.isScreenshotSelectionActive(),
       cancelScreenshotSelection: () => {
@@ -702,68 +709,6 @@ export class ViewerUi implements Disposable {
       }
     });
     this.windowPreviewController = new WindowPreviewController(this.elements);
-    this.exportImageDialog = new ExportImageDialogController(this.elements, {
-      onExportImage: async (request, onProgress) => {
-        const result = normalizeExportSaveResult(await this.callbacks.onExportImage(request, onProgress));
-        if (result.status === 'saved' && request.mode === 'screenshot') {
-          this.hideScreenshotSelection();
-        }
-        return result;
-      },
-      onExportScreenshotRegions: async (request, onProgress) => {
-        this.lastScreenshotOutputScale = request.outputScale;
-        const result = normalizeExportSaveResult(await this.callbacks.onExportScreenshotRegions(request, onProgress));
-        if (result.status === 'saved') {
-          this.hideScreenshotSelection();
-        }
-        return result;
-      },
-      onCancel: (target) => {
-        if (target?.kind === 'screenshot' || target?.kind === 'screenshot-regions') {
-          this.hideScreenshotSelection();
-        }
-      },
-      onScreenshotOutputSizeChange: (size) => {
-        this.lastScreenshotOutputSize = { ...size };
-      },
-      onScreenshotOutputScaleChange: (scale) => {
-        this.lastScreenshotOutputScale = scale;
-      },
-      onResolveExportImagePreview: (request, signal) => {
-        return this.callbacks.onResolveExportImagePreview(request, signal);
-      }
-    });
-    this.exportImageBatchDialog = new ExportImageBatchDialogController(this.elements, {
-      onExportImageBatch: async (request, signal, onProgress) => {
-        const result = normalizeExportSaveResult(await this.callbacks.onExportImageBatch(request, signal, onProgress));
-        if (result.status === 'saved' && request.entries.some((entry) => entry.mode === 'screenshot')) {
-          this.hideScreenshotSelection();
-        }
-        return result;
-      },
-      onResolveExportImageBatchPreview: (request, signal) => {
-        return this.callbacks.onResolveExportImageBatchPreview(request, signal);
-      },
-      onCancel: (mode) => {
-        if (mode === 'screenshot') {
-          this.hideScreenshotSelection();
-        }
-      },
-      onScreenshotOutputSizeChange: (size) => {
-        this.lastScreenshotOutputSize = { ...size };
-      },
-      onScreenshotOutputScaleChange: (scale) => {
-        this.lastScreenshotOutputScale = scale;
-      }
-    });
-    this.exportColormapDialog = new ExportColormapDialogController(this.elements, {
-      onExportColormap: async (request) => {
-        return normalizeExportSaveResult(await this.callbacks.onExportColormap(request));
-      },
-      onResolveExportColormapPreview: (request, signal) => {
-        return this.callbacks.onResolveExportColormapPreview(request, signal);
-      }
-    });
     this.folderLoadDialog = new FolderLoadDialogController(this.elements);
     this.probeReadoutController = new ProbeReadoutController(this.elements);
     this.spectralPlotPanel = new SpectralPlotPanel(this.elements);
@@ -811,9 +756,6 @@ export class ViewerUi implements Disposable {
     this.disposables.addDisposable(this.appFullscreenController);
     this.disposables.addDisposable(this.globalKeyboardController);
     this.disposables.addDisposable(this.windowPreviewController);
-    this.disposables.addDisposable(this.exportImageDialog);
-    this.disposables.addDisposable(this.exportImageBatchDialog);
-    this.disposables.addDisposable(this.exportColormapDialog);
     this.disposables.addDisposable(this.folderLoadDialog);
     this.disposables.addDisposable(this.spectralPlotPanel);
     this.disposables.addDisposable(this.viewerStatePanel);
@@ -879,9 +821,7 @@ export class ViewerUi implements Disposable {
     }
 
     this.clearViewerKeyboardNavigationInput();
-    this.exportImageDialog.close(false);
-    this.exportImageBatchDialog.close(false);
-    this.exportColormapDialog.close(false);
+    this.closeExportDialogs();
     this.clearScreenshotSelectionMemory();
     this.hideScreenshotSelection();
     this.closeViewerContextMenu();
@@ -951,9 +891,7 @@ export class ViewerUi implements Disposable {
     this.updateWindowPaneMenuItemsDisabled();
     this.updateLoadingOverlayVisibility();
     if (loading && !wasLoading) {
-      this.exportImageDialog.close(false);
-      this.exportImageBatchDialog.close(false);
-      this.exportColormapDialog.close(false);
+      this.closeExportDialogs();
       this.folderLoadDialog.close(false, false);
       this.settingsDialog.close(false);
       this.metadataDialog.close(false);
@@ -1288,7 +1226,9 @@ export class ViewerUi implements Disposable {
     }
 
     this.colormapPanel.setColormapOptions(items, activeId);
-    this.exportColormapDialog.setOptions(items, activeId ?? items[0]?.id ?? '');
+    this.exportColormaps = items;
+    this.defaultExportColormapId = activeId ?? items[0]?.id ?? '';
+    this.exportDialogs?.colormap.setOptions(items, this.defaultExportColormapId);
     this.updateFileMenuItemsDisabled();
   }
 
@@ -1417,7 +1357,8 @@ export class ViewerUi implements Disposable {
     }
 
     this.colormapPanel.setActiveColormap(activeId);
-    this.exportColormapDialog.setActiveColormap(activeId ?? '');
+    this.activeExportColormapId = activeId ?? '';
+    this.exportDialogs?.colormap.setActiveColormap(this.activeExportColormapId);
   }
 
   setColormapGradient(lut: ColormapLut | null, reversed = false): void {
@@ -1474,6 +1415,9 @@ export class ViewerUi implements Disposable {
       this.hideScreenshotSelection();
     }
     this.closeViewerContextMenu();
+    if (this.activeSessionId !== activeId) {
+      this.pendingExportDialog = null;
+    }
     this.activeSessionId = activeId;
     this.openedImageCount = items.length;
     this.openedImagesPanel.setOpenedImageOptions(items, activeId);
@@ -1500,7 +1444,7 @@ export class ViewerUi implements Disposable {
     }
 
     this.exportTarget = target ? { ...target } : null;
-    this.exportImageDialog.setTarget(target);
+    this.exportDialogs?.image.setTarget(target);
     this.updateFileMenuItemsDisabled();
   }
 
@@ -1658,6 +1602,7 @@ export class ViewerUi implements Disposable {
       return;
     }
 
+    this.pendingExportDialog = null;
     this.screenshotSelection = null;
     this.screenshotSelectionResizeActive = false;
     this.screenshotSelectionSquareSnapped = false;
@@ -1687,7 +1632,8 @@ export class ViewerUi implements Disposable {
       return;
     }
 
-    this.exportImageBatchDialog.setTarget(target);
+    this.exportBatchTarget = target;
+    this.exportDialogs?.batch.setTarget(target);
     this.updateFileMenuItemsDisabled();
   }
 
@@ -2164,9 +2110,7 @@ export class ViewerUi implements Disposable {
     this.screenshotSelectionSquareSnapped = false;
     this.screenshotSelectionSnapGuide = createEmptySnapGuide();
     this.rememberScreenshotSelectionRegions();
-    this.exportImageDialog.close(false);
-    this.exportImageBatchDialog.close(false);
-    this.exportColormapDialog.close(false);
+    this.closeExportDialogs();
     this.topMenuController.closeAll(false);
     this.elements.screenshotSelectionOverlay.classList.remove('hidden');
     this.elements.appShell.classList.add('is-screenshot-selecting');
@@ -2186,23 +2130,23 @@ export class ViewerUi implements Disposable {
     const baseFilename = this.exportTarget?.filename ?? 'image.png';
     if (regions.length === 1) {
       const region = regions[0]!;
-      this.exportImageDialog.openDialog({
+      void this.showExportDialog('image', (dialogs) => dialogs.image.openDialog({
         filename: buildScreenshotExportFilename(baseFilename),
         kind: 'screenshot',
         ...cloneScreenshotRegionCrop(region),
         outputWidth: region.outputWidth,
         outputHeight: region.outputHeight
-      });
+      }));
       return;
     }
 
-    this.exportImageDialog.openDialog({
+    void this.showExportDialog('image', (dialogs) => dialogs.image.openDialog({
       filename: buildScreenshotRegionsArchiveFilename(baseFilename),
       baseFilename,
       kind: 'screenshot-regions',
       regions,
       outputScale: this.lastScreenshotOutputScale
-    });
+    }));
   }
 
   private fitScreenshotSelectionToCurrentImage(): void {
@@ -2283,16 +2227,59 @@ export class ViewerUi implements Disposable {
     this.renderScreenshotSelectionOverlay();
   }
 
+  private closeExportDialogs(): void {
+    this.pendingExportDialog = null;
+    this.exportDialogs?.image.close(false);
+    this.exportDialogs?.batch.close(false);
+    this.exportDialogs?.colormap.close(false);
+  }
+
+  private async showExportDialog(
+    kind: ExportDialogKind,
+    open: (dialogs: ExportDialogs) => void
+  ): Promise<void> {
+    if (!this.exportDialogs) {
+      // Escape, a new image, or another command can supersede an in-flight import.
+      const request = { kind };
+      this.pendingExportDialog = request;
+      try {
+        const { ExportDialogs } = exportDialogModule ?? await preloadExportDialogs();
+        if (this.disposed || this.pendingExportDialog !== request) return;
+        const dialogs = new ExportDialogs(this.elements, this.callbacks, {
+          hide: () => this.hideScreenshotSelection(),
+          setScale: (scale) => { this.lastScreenshotOutputScale = scale; },
+          setSize: (size) => { this.lastScreenshotOutputSize = { ...size }; }
+        });
+        this.disposables.addDisposable(dialogs);
+        dialogs.image.setTarget(this.exportTarget);
+        dialogs.batch.setTarget(this.exportBatchTarget);
+        dialogs.colormap.setOptions(this.exportColormaps, this.defaultExportColormapId);
+        dialogs.colormap.setActiveColormap(this.activeExportColormapId);
+        this.exportDialogs = dialogs;
+      } catch (error) {
+        if (this.pendingExportDialog === request) {
+          this.setError(error instanceof Error ? error.message : 'Failed to load export dialogs.');
+        }
+        return;
+      } finally {
+        if (this.pendingExportDialog === request) this.pendingExportDialog = null;
+      }
+    }
+
+    if (kind !== 'image') this.exportDialogs.image.close(false);
+    if (kind !== 'batch') this.exportDialogs.batch.close(false);
+    if (kind !== 'colormap') this.exportDialogs.colormap.close(false);
+    open(this.exportDialogs);
+  }
+
   private openExportImageDialog(): void {
     if (this.elements.exportImageButton.disabled) {
       return;
     }
 
     this.clearViewerKeyboardNavigationInput();
-    this.exportImageBatchDialog.close(false);
-    this.exportColormapDialog.close(false);
     this.topMenuController.closeAll();
-    this.exportImageDialog.openDialog();
+    void this.showExportDialog('image', (dialogs) => dialogs.image.openDialog());
   }
 
   private openExportImageBatchDialogFromAction(): void {
@@ -2301,10 +2288,8 @@ export class ViewerUi implements Disposable {
     }
 
     this.clearViewerKeyboardNavigationInput();
-    this.exportImageDialog.close(false);
-    this.exportColormapDialog.close(false);
     this.topMenuController.closeAll();
-    this.exportImageBatchDialog.openDialog();
+    void this.showExportDialog('batch', (dialogs) => dialogs.batch.openDialog());
   }
 
   private openExportColormapDialogFromAction(): void {
@@ -2313,10 +2298,8 @@ export class ViewerUi implements Disposable {
     }
 
     this.clearViewerKeyboardNavigationInput();
-    this.exportImageDialog.close(false);
-    this.exportImageBatchDialog.close(false);
     this.topMenuController.closeAll();
-    this.exportColormapDialog.openDialog();
+    void this.showExportDialog('colormap', (dialogs) => dialogs.colormap.openDialog());
   }
 
   private openScreenshotBatchExportDialog(): void {
@@ -2328,13 +2311,11 @@ export class ViewerUi implements Disposable {
     if (regions.length === 0) {
       return;
     }
-    this.exportImageDialog.close(false);
-    this.exportColormapDialog.close(false);
-    this.exportImageBatchDialog.openDialog({
+    void this.showExportDialog('batch', (dialogs) => dialogs.batch.openDialog({
       mode: 'screenshot',
       screenshots: regions,
       outputScale: this.lastScreenshotOutputScale
-    });
+    }));
   }
 
   private resolveScreenshotExportRegions(): ExportScreenshotRegionItem[] {
@@ -2837,7 +2818,7 @@ export class ViewerUi implements Disposable {
       return;
     }
 
-    const hasExportTarget = this.exportImageDialog.hasTarget();
+    const hasExportTarget = this.exportTarget !== null;
     const screenshotDisabledByDisplayBusy = !this.isLoading && this.isDisplayBusy && hasExportTarget;
     const screenshotDisabledBySplitPane = !this.isSingleViewerPane();
 
@@ -2852,9 +2833,9 @@ export class ViewerUi implements Disposable {
       this.elements.appScreenshotButton.removeAttribute('aria-busy');
     }
     this.elements.exportImageBatchButton.disabled =
-      this.isLoading || this.isDisplayBusy || !this.exportImageBatchDialog.hasTarget();
+      this.isLoading || this.isDisplayBusy || !this.exportBatchTarget?.files.length;
     this.elements.screenshotSelectionExportBatchButton.disabled = this.elements.exportImageBatchButton.disabled;
-    this.elements.exportColormapButton.disabled = this.isLoading || !this.exportColormapDialog.hasOptions();
+    this.elements.exportColormapButton.disabled = this.isLoading || this.exportColormaps.length === 0;
     this.notifyDesktopCommandStateChanged();
   }
 
@@ -3015,6 +2996,24 @@ export class ViewerUi implements Disposable {
       this.topMenuController.closeAll();
       this.callbacks.onOpenFolderClick();
     });
+
+    // Start the download on intent, without constructing hidden dialogs.
+    for (const button of [
+      this.elements.exportImageButton,
+      this.elements.exportImageBatchButton,
+      this.elements.exportColormapButton,
+      this.elements.screenshotSelectionExportButton,
+      this.elements.screenshotSelectionExportBatchButton
+    ]) {
+      const preload = () => {
+        if (!button.disabled && !exportDialogModule) {
+          // An actual open reports any import failure to the user.
+          void preloadExportDialogs().catch(() => {});
+        }
+      };
+      this.disposables.addEventListener(button, 'pointerenter', preload);
+      this.disposables.addEventListener(button, 'focus', preload);
+    }
 
     this.disposables.addEventListener(this.elements.exportImageButton, 'click', () => {
       this.openExportImageDialog();
@@ -3593,8 +3592,8 @@ export class ViewerUi implements Disposable {
 
     return (
       this.elements.viewerContainer.contains(target) ||
-      (this.exportImageDialog.isOpen() && this.elements.exportDialogBackdrop.contains(target)) ||
-      (this.exportImageBatchDialog.isOpen() && this.elements.exportBatchDialogBackdrop.contains(target))
+      (this.exportDialogs?.image.isOpen() === true && this.elements.exportDialogBackdrop.contains(target)) ||
+      (this.exportDialogs?.batch.isOpen() === true && this.elements.exportBatchDialogBackdrop.contains(target))
     );
   }
 

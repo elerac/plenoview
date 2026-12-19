@@ -109,10 +109,6 @@ export class ExportImageDialogController implements Disposable {
     this.disposables.dispose();
   }
 
-  hasTarget(): boolean {
-    return this.exportTarget !== null;
-  }
-
   isOpen(): boolean {
     return this.open;
   }

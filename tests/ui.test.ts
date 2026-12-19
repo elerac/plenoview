@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildChannelViewItems, getChannelViewSwatches } from '../src/channel-view-items';
 import { getPanelSplitSizeRange } from '../src/ui/layout-split-controller';
 import {
@@ -29,7 +29,7 @@ import {
 import { type PanelSplitMetrics } from '../src/ui/panel-layout-types';
 import { formatProbeCoordinates } from '../src/ui/probe-readout';
 import { getListboxOptionIndexAtClientY } from '../src/ui/render-helpers';
-import { ViewerUi } from '../src/ui/viewer-ui';
+import { preloadExportDialogs, ViewerUi } from '../src/ui/viewer-ui';
 import { SPECTRUM_LATTICE_THEME_ID, THEME_STORAGE_KEY } from '../src/theme';
 import {
   VIEWER_BACKGROUNDS,
@@ -74,6 +74,11 @@ interface ResizeObserverRegistration {
 }
 
 const resizeObserverRegistrations: ResizeObserverRegistration[] = [];
+
+// Exercise the synchronous path after hover/focus. Browser tests cover cold imports.
+beforeAll(async () => {
+  await preloadExportDialogs();
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -6865,6 +6870,23 @@ describe('view menu', () => {
     expect(heightInput.value).toBe('70');
 
     dialogCancelButton.click();
+  });
+
+  it('builds the batch matrix only while the dialog is visible', () => {
+    installUiFixture();
+    const ui = new ViewerUi(createUiCallbacks());
+    ui.setOpenedImageOptions([{ id: 'session-1', label: 'image.exr' }], 'session-1');
+    ui.setExportBatchTarget(createRgbExportBatchTarget(2));
+    const matrix = document.getElementById('export-batch-matrix')!;
+    const open = document.getElementById('export-image-batch-button')!;
+    const cancel = document.getElementById('export-batch-dialog-cancel-button')!;
+    expect(matrix.childElementCount).toBe(0);
+    open.click();
+    expect(matrix.querySelector('table')).not.toBeNull();
+    cancel.click();
+    ui.setExportBatchTarget(createRgbExportBatchTarget(2));
+    expect(matrix.childElementCount).toBe(0);
+    ui.dispose();
   });
 
   it('opens batch export as a separate dialog and submits selected file-channel cells', async () => {

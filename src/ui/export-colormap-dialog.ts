@@ -121,10 +121,6 @@ export class ExportColormapDialogController implements Disposable {
     this.disposables.dispose();
   }
 
-  hasOptions(): boolean {
-    return this.colormapExportOptions.length > 0;
-  }
-
   isOpen(): boolean {
     return this.open;
   }
