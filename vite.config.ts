@@ -38,6 +38,11 @@ export default defineConfig(({ mode }) => {
       ? './'
       : process.env.GITHUB_PAGES === 'true' ? githubPagesBase : '/',
     publicDir: appOnlyBuild ? false : 'public',
+    // Keep blob workers for packaged WebViews (VS Code only permits blob:).
+    // Browsers can fetch and cache each worker on first use.
+    resolve: {
+      alias: appOnlyBuild ? [{ find: /-worker[.]ts[?]worker$/u, replacement: '-worker.ts?worker&inline' }] : []
+    },
     clearScreen: !tauriPlatform,
     server: {
       port: 5173,

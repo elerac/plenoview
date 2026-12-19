@@ -62,6 +62,22 @@ afterEach(() => {
 });
 
 describe('exr worker client', () => {
+  it('loads the main-thread decoder on demand when workers are unavailable', async () => {
+    vi.stubGlobal('Worker', undefined);
+    const bytes = new Uint8Array(readFileSync(new URL('../public/cbox_rgb.exr', import.meta.url)));
+    const image = await loadExrOffMainThread(bytes);
+    expect(image).toMatchObject({ width: 256, height: 256 });
+    expect(image.layers[0].channelNames).toEqual(expect.arrayContaining(['R', 'G', 'B']));
+  });
+
+  it('honors cancellation before starting a deferred main-thread decode', async () => {
+    vi.stubGlobal('Worker', undefined);
+    const controller = new AbortController();
+    const pending = loadExrOffMainThread(new Uint8Array([1, 2, 3]), { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('rejects pending decodes on dispose and recreates the worker lazily', async () => {
     const workers: WorkerMock[] = [];
     vi.stubGlobal(

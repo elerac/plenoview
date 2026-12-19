@@ -1,13 +1,11 @@
 import type { DecodeWorkerRequest, DecodeWorkerResponse } from './exr-worker';
-import { loadExr } from './exr';
 import {
-  configureExrRuntime,
   resolveExrRuntimeWasmUrl,
   resolveThreadedExrRuntimeModuleUrl,
   resolveThreadedExrRuntimeWasmUrl
-} from './exr-runtime';
+} from './exr-runtime-urls';
 import threadedWasmModuleAssetUrl from './vendor/tinyexr_wasm_threaded.js?url';
-import ExrDecodeWorker from './exr-worker.ts?worker&inline';
+import ExrDecodeWorker from './exr-worker.ts?worker';
 import {
   createAbortError,
   isAbortError,
@@ -85,13 +83,6 @@ const exrThreadedModuleUrl = resolveThreadedExrRuntimeModuleUrl(
   threadedWasmModuleAssetUrl
 );
 export const DECODE_MEMORY_PRESSURE_RETRY_DELAY_MS = 5000;
-
-configureExrRuntime({
-  wasmUrl: exrWasmUrl,
-  threadedWasmUrl: exrThreadedWasmUrl,
-  threadedModuleUrl: exrThreadedModuleUrl,
-  threadCount: 1
-});
 
 export function setDecodeMemoryReservationManager(manager: DecodeMemoryReservationManager): void {
   decodeMemoryReservationManager = manager;
@@ -195,6 +186,10 @@ async function decodeOnMainThread(
       throwIfAborted(signal, 'EXR decode was aborted.');
     }
     await reserveMainThreadDecode(request);
+    const { loadExr } = await import('./exr');
+    if (signal) {
+      throwIfAborted(signal, 'EXR decode was aborted.');
+    }
     const image = await loadExr(bytes);
     if (signal) {
       throwIfAborted(signal, 'EXR decode was aborted.');

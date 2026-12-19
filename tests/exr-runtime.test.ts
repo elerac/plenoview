@@ -3,7 +3,7 @@ import {
   resolveExrRuntimeWasmUrl,
   resolveThreadedExrRuntimeModuleUrl,
   resolveThreadedExrRuntimeWasmUrl
-} from '../src/exr-runtime';
+} from '../src/exr-runtime-urls';
 
 describe('exr runtime', () => {
   it('resolves root-relative wasm asset URLs against the page origin', () => {
@@ -33,7 +33,7 @@ describe('exr runtime', () => {
     ).toBe('https://example.com/plenoview/assets/tinyexr_wasm.wasm');
   });
 
-  it('resolves threaded module and wasm URLs before they enter the inline worker', () => {
+  it('resolves threaded module and wasm URLs before they enter the decode worker', () => {
     const baseUrl = 'http://127.0.0.1:4173/assets/app.js';
 
     expect(resolveThreadedExrRuntimeModuleUrl(

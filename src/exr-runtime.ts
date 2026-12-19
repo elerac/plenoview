@@ -2,6 +2,7 @@ import createTinyExrWasm, {
   type TinyExrWasmModule
 } from './vendor/tinyexr_wasm.js';
 import type { FiniteValueRange } from './channel-storage';
+import { resolveExrRuntimeWasmUrl, resolveThreadedExrRuntimeWasmUrl } from './exr-runtime-urls';
 import { resolveExrWindow } from './exr-window';
 import type { ExrMetadataEntry } from './types';
 import { recoverExrScanlineOffsets } from './exr-offset-recovery';
@@ -45,27 +46,6 @@ export function configureExrRuntime(options: {
   configuredThreadedWasmUrl = normalizeConfiguredWasmUrl(options.threadedWasmUrl);
   configuredThreadedModuleUrl = normalizeConfiguredWasmUrl(options.threadedModuleUrl);
   configuredThreadCount = normalizeThreadCount(options.threadCount);
-}
-
-export function resolveExrRuntimeWasmUrl(
-  assetUrl: string = getDefaultWasmAssetUrl(),
-  baseUrl: string = import.meta.url
-): string {
-  return new URL(assetUrl, baseUrl).href;
-}
-
-export function resolveThreadedExrRuntimeWasmUrl(
-  assetUrl: string = getDefaultThreadedWasmAssetUrl(),
-  baseUrl: string = import.meta.url
-): string {
-  return new URL(assetUrl, baseUrl).href;
-}
-
-export function resolveThreadedExrRuntimeModuleUrl(
-  assetUrl: string,
-  baseUrl: string = import.meta.url
-): string {
-  return new URL(assetUrl, baseUrl).href;
 }
 
 /** Supply header metadata to copy pixels directly into display-window coordinates. */
@@ -327,14 +307,6 @@ function readWasmString(module: TinyExrWasmModule, pointer: number): string {
   // TextDecoder rejects views backed by SharedArrayBuffer in Chromium. Names
   // are capped above, so copy only this tiny slice out of threaded WASM memory.
   return STRING_DECODER.decode(Uint8Array.from(module.HEAPU8.subarray(pointer, end)));
-}
-
-function getDefaultWasmAssetUrl(): string {
-  return new URL('./vendor/tinyexr_wasm.wasm', import.meta.url).href;
-}
-
-function getDefaultThreadedWasmAssetUrl(): string {
-  return new URL('./vendor/tinyexr_wasm_threaded.wasm', import.meta.url).href;
 }
 
 function canUseThreadedDecoder(): boolean {

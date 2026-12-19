@@ -1,5 +1,5 @@
 import { createAbortError, isAbortError, throwIfAborted } from '../lifecycle';
-import ExportWorker from './export-worker.ts?worker&inline';
+import ExportWorker from './export-worker.ts?worker';
 import type { ExportImagePixels } from './export-pixels';
 import type { PngCompressionLevel } from '../types';
 import { runExportTask, type ExportTask, type ExportWorkerRequest, type ExportWorkerResponse } from './export-task';
