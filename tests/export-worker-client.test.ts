@@ -107,6 +107,41 @@ describe('export worker client', () => {
     await expect(pending).resolves.toEqual(zippedBytes);
   });
 
+  it('transfers repeated ZIP buffers once while copying partial views', async () => {
+    const workers = installWorkerMock();
+    const shared = new Uint8Array([1, 2, 3]);
+    const source = new Uint8Array([0, 4, 5, 0]);
+    const pending = zipFilesOffMainThread({
+      'first.png': shared,
+      'second.png': new Uint8Array(shared.buffer),
+      'third.png': source.subarray(1, 3)
+    });
+    const [request, transferables] = workers[0].postMessage.mock.calls[0];
+    const { files } = structuredClone(request, { transfer: transferables });
+
+    expect(transferables).toHaveLength(2);
+    expect(files['first.png'].buffer).toBe(files['second.png'].buffer);
+    expect(files['third.png']).toEqual(new Uint8Array([4, 5]));
+    expect(files['third.png'].buffer.byteLength).toBe(2);
+    expect(source.byteLength).toBe(4);
+    workers[0].emitMessage({ id: request.id, ok: true, bytes: new Uint8Array([1]) });
+    await expect(pending).resolves.toEqual(new Uint8Array([1]));
+  });
+
+  it('keeps the original pixel buffer intact when transferring a subarray', async () => {
+    const workers = installWorkerMock();
+    const data = new Uint8ClampedArray([0, 1, 2, 3, 4, 0]);
+    const pending = encodePngOffMainThread({ width: 1, height: 1, data: data.subarray(1, 5) });
+    const [request, transferables] = workers[0].postMessage.mock.calls[0];
+    const { pixels } = structuredClone(request, { transfer: transferables });
+
+    expect(pixels.data).toEqual(new Uint8ClampedArray([1, 2, 3, 4]));
+    expect(pixels.data.buffer.byteLength).toBe(4);
+    expect(data.byteLength).toBe(6);
+    workers[0].emitMessage({ id: request.id, ok: true, bytes: new Uint8Array([1]) });
+    await expect(pending).resolves.toEqual(new Uint8Array([1]));
+  });
+
   it('falls back to main-thread PNG and ZIP work when workers are unavailable', async () => {
     vi.stubGlobal('Worker', undefined);
 
@@ -171,6 +206,23 @@ describe('export worker client', () => {
 
     await expect(pending).rejects.toThrow('encode failed');
     expect(workers[0]?.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('drains queued jobs on the main thread when worker recreation fails', async () => {
+    const workers = installWorkerMock();
+    const first = encodePngOffMainThread(createPixels());
+    const second = zipFilesOffMainThread({ 'image.png': new Uint8Array([1]) });
+    const third = encodePngOffMainThread(createPixels());
+    vi.stubGlobal('Worker', class {
+      constructor() {
+        throw new Error('Worker unavailable');
+      }
+    });
+
+    workers[0].emitError('encoding failed');
+    await expect(first).rejects.toThrow('encoding failed');
+    expect(unzipSync(await second)['image.png']).toEqual(new Uint8Array([1]));
+    expect((await third).slice(0, 4)).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
   });
 
   it('rejects pending work on dispose and creates a fresh worker later', async () => {

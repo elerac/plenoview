@@ -1,42 +1,10 @@
-import { zipSync } from 'fflate';
-import { createPngBytesFromPixels } from '../export-image';
 import { createAbortError, isAbortError, throwIfAborted } from '../lifecycle';
 import ExportWorker from './export-worker.ts?worker&inline';
 import type { ExportImagePixels } from './export-pixels';
 import type { PngCompressionLevel } from '../types';
-
-interface EncodePngWorkerRequest {
-  id: number;
-  type: 'encodePng';
-  pixels: ExportImagePixels;
-  compressionLevel?: PngCompressionLevel;
-}
-
-interface ZipFilesWorkerRequest {
-  id: number;
-  type: 'zipFiles';
-  files: Record<string, Uint8Array>;
-}
-
-type ExportWorkerRequest = EncodePngWorkerRequest | ZipFilesWorkerRequest;
-type ExportWorkerRequestBody =
-  | Omit<EncodePngWorkerRequest, 'id'>
-  | Omit<ZipFilesWorkerRequest, 'id'>;
-
-type ExportWorkerResponse =
-  | {
-      id: number;
-      ok: true;
-      bytes: Uint8Array;
-    }
-  | {
-      id: number;
-      ok: false;
-      error: string;
-    };
+import { runExportTask, type ExportTask, type ExportWorkerRequest, type ExportWorkerResponse } from './export-task';
 
 interface ExportWorkerJob {
-  id: number;
   request: ExportWorkerRequest;
   transferables: Transferable[];
   signal?: AbortSignal;
@@ -67,53 +35,18 @@ let workerSlot: ExportWorkerSlot | null = null;
 let exportWorkerUnavailable = false;
 const queuedJobs: ExportWorkerJob[] = [];
 
-export async function encodePngOffMainThread(
+export function encodePngOffMainThread(
   pixels: ExportImagePixels,
   options: EncodePngOffMainThreadOptions = {}
 ): Promise<Uint8Array> {
-  throwIfSignalAborted(options.signal, 'PNG encoding was aborted.');
-
-  if (typeof Worker === 'undefined' || exportWorkerUnavailable) {
-    return encodePngOnMainThread(pixels, options);
-  }
-
-  try {
-    ensureExportWorkerSlot();
-  } catch {
-    exportWorkerUnavailable = true;
-    return encodePngOnMainThread(pixels, options);
-  }
-
-  const preparedPixels = prepareTransferablePixels(pixels);
-  return enqueueExportWorkerJob({
-    type: 'encodePng',
-    pixels: preparedPixels.pixels,
-    compressionLevel: options.compressionLevel
-  }, preparedPixels.transferables, options.signal);
+  return submitExportTask({ type: 'encodePng', pixels, compressionLevel: options.compressionLevel }, options.signal);
 }
 
-export async function zipFilesOffMainThread(
+export function zipFilesOffMainThread(
   files: Record<string, Uint8Array>,
   options: ZipFilesOffMainThreadOptions = {}
 ): Promise<Uint8Array> {
-  throwIfSignalAborted(options.signal, 'ZIP packaging was aborted.');
-
-  if (typeof Worker === 'undefined' || exportWorkerUnavailable) {
-    return zipFilesOnMainThread(files, options.signal);
-  }
-
-  try {
-    ensureExportWorkerSlot();
-  } catch {
-    exportWorkerUnavailable = true;
-    return zipFilesOnMainThread(files, options.signal);
-  }
-
-  const preparedFiles = prepareTransferableFiles(files);
-  return enqueueExportWorkerJob({
-    type: 'zipFiles',
-    files: preparedFiles.files
-  }, preparedFiles.transferables, options.signal);
+  return submitExportTask({ type: 'zipFiles', files }, options.signal);
 }
 
 export function disposeExportWorker(error: Error = createAbortError('Export worker was terminated.')): void {
@@ -133,40 +66,38 @@ export function disposeExportWorker(error: Error = createAbortError('Export work
   exportWorkerUnavailable = false;
 }
 
-function enqueueExportWorkerJob(
-  request: ExportWorkerRequestBody,
-  transferables: Transferable[],
-  signal?: AbortSignal
-): Promise<Uint8Array> {
-  if (signal?.aborted) {
-    return Promise.reject(getAbortReason(signal, 'Export worker task was aborted.'));
+async function submitExportTask(task: ExportTask, signal?: AbortSignal): Promise<Uint8Array> {
+  const operation = task.type === 'encodePng' ? 'PNG encoding' : 'ZIP packaging';
+  throwIfSignalAborted(signal, `${operation} was aborted.`);
+  if (!getExportWorkerSlot()) {
+    return runExportTaskOnMainThread(task, signal);
   }
 
-  const id = nextRequestId++;
+  const { request, transferables } = prepareTransferableRequest(task);
+  throwIfSignalAborted(signal, `${operation} was aborted.`);
   return new Promise<Uint8Array>((resolve, reject) => {
-    const job: ExportWorkerJob = {
-      id,
-      request: {
-        id,
-        ...request
-      } as ExportWorkerRequest,
-      transferables,
-      signal,
-      resolve,
-      reject
-    };
-
+    const job: ExportWorkerJob = { request, transferables, signal, resolve, reject };
     attachAbortListener(job);
     queuedJobs.push(job);
     pumpExportWorkerQueue();
   });
 }
 
-function ensureExportWorkerSlot(): ExportWorkerSlot {
-  if (workerSlot) {
-    return workerSlot;
+function getExportWorkerSlot(): ExportWorkerSlot | null {
+  if (typeof Worker === 'undefined' || exportWorkerUnavailable) {
+    return null;
   }
+  if (!workerSlot) {
+    try {
+      workerSlot = createExportWorkerSlot();
+    } catch {
+      exportWorkerUnavailable = true;
+    }
+  }
+  return workerSlot;
+}
 
+function createExportWorkerSlot(): ExportWorkerSlot {
   const worker = new ExportWorker();
   const slot: ExportWorkerSlot = {
     worker,
@@ -185,7 +116,6 @@ function ensureExportWorkerSlot(): ExportWorkerSlot {
   worker.addEventListener('message', slot.onMessage);
   worker.addEventListener('error', slot.onError);
   worker.addEventListener('messageerror', slot.onMessageError);
-  workerSlot = slot;
   return slot;
 }
 
@@ -194,12 +124,9 @@ function pumpExportWorkerQueue(): void {
     return;
   }
 
-  let slot: ExportWorkerSlot;
-  try {
-    slot = ensureExportWorkerSlot();
-  } catch {
-    exportWorkerUnavailable = true;
-    void drainQueuedJobsOnMainThread();
+  const slot = getExportWorkerSlot();
+  if (!slot) {
+    drainQueuedJobsOnMainThread();
     return;
   }
 
@@ -230,7 +157,7 @@ function pumpExportWorkerQueue(): void {
 
 function handleWorkerMessage(slot: ExportWorkerSlot, response: ExportWorkerResponse): void {
   const job = slot.active;
-  if (!job || job.id !== response.id) {
+  if (!job || job.request.id !== response.id) {
     return;
   }
 
@@ -310,7 +237,7 @@ function cleanupExportWorkerJob(job: ExportWorkerJob): void {
   job.abortListener = undefined;
 }
 
-async function drainQueuedJobsOnMainThread(): Promise<void> {
+function drainQueuedJobsOnMainThread(): void {
   while (queuedJobs.length > 0) {
     const job = queuedJobs.shift();
     if (!job) {
@@ -318,13 +245,7 @@ async function drainQueuedJobsOnMainThread(): Promise<void> {
     }
 
     try {
-      if (job.signal?.aborted) {
-        throw getAbortReason(job.signal, 'Export worker task was aborted.');
-      }
-      const bytes = job.request.type === 'encodePng'
-        ? createPngBytesFromPixels(job.request.pixels, { compressionLevel: job.request.compressionLevel })
-        : zipSync(job.request.files);
-      throwIfSignalAborted(job.signal, 'Export worker task was aborted.');
+      const bytes = runExportTaskOnMainThread(job.request, job.signal);
       cleanupExportWorkerJob(job);
       job.resolve(bytes);
     } catch (error) {
@@ -333,124 +254,53 @@ async function drainQueuedJobsOnMainThread(): Promise<void> {
   }
 }
 
-function encodePngOnMainThread(
-  pixels: ExportImagePixels,
-  options: EncodePngOffMainThreadOptions
-): Uint8Array {
+function runExportTaskOnMainThread(task: ExportTask, signal?: AbortSignal): Uint8Array {
+  const operation = task.type === 'encodePng' ? 'PNG encoding' : 'ZIP packaging';
   try {
-    throwIfSignalAborted(options.signal, 'PNG encoding was aborted.');
-    const bytes = createPngBytesFromPixels(pixels, { compressionLevel: options.compressionLevel });
-    throwIfSignalAborted(options.signal, 'PNG encoding was aborted.');
+    throwIfSignalAborted(signal, `${operation} was aborted.`);
+    const bytes = runExportTask(task);
+    throwIfSignalAborted(signal, `${operation} was aborted.`);
     return bytes;
   } catch (error) {
     if (isAbortError(error)) {
       throw error;
     }
-    throw error instanceof Error ? error : new Error('PNG encoding failed.');
+    throw error instanceof Error ? error : new Error(`${operation} failed.`);
   }
 }
 
-function zipFilesOnMainThread(files: Record<string, Uint8Array>, signal?: AbortSignal): Uint8Array {
-  try {
-    throwIfSignalAborted(signal, 'ZIP packaging was aborted.');
-    const bytes = zipSync(files);
-    throwIfSignalAborted(signal, 'ZIP packaging was aborted.');
-    return bytes;
-  } catch (error) {
-    if (isAbortError(error)) {
-      throw error;
-    }
-    throw error instanceof Error ? error : new Error('ZIP packaging failed.');
-  }
-}
-
-function prepareTransferablePixels(pixels: ExportImagePixels): {
-  pixels: ExportImagePixels;
+function prepareTransferableRequest(task: ExportTask): {
+  request: ExportWorkerRequest;
   transferables: Transferable[];
 } {
-  const data = prepareTransferableUint8ClampedArray(pixels.data);
-  return {
-    pixels: {
-      width: pixels.width,
-      height: pixels.height,
-      data: data.bytes
-    },
-    transferables: data.transferables
-  };
-}
-
-function prepareTransferableFiles(files: Record<string, Uint8Array>): {
-  files: Record<string, Uint8Array>;
-  transferables: Transferable[];
-} {
-  const preparedFiles: Record<string, Uint8Array> = {};
-  const transferables: Transferable[] = [];
-  const transferredBuffers = new Set<ArrayBuffer>();
-
-  for (const [filename, bytes] of Object.entries(files)) {
-    const prepared = prepareTransferableUint8Array(bytes, transferredBuffers);
-    preparedFiles[filename] = prepared.bytes;
-    transferables.push(...prepared.transferables);
-  }
-
-  return {
-    files: preparedFiles,
-    transferables
-  };
-}
-
-function prepareTransferableUint8ClampedArray(bytes: Uint8ClampedArray): {
-  bytes: Uint8ClampedArray;
-  transferables: Transferable[];
-} {
-  if (bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+  const id = nextRequestId++;
+  if (task.type === 'encodePng') {
+    const { width, height, data } = task.pixels;
+    const pixels = { width, height, data: ownsWholeBuffer(data) ? data : new Uint8ClampedArray(data) };
     return {
-      bytes,
-      transferables: [bytes.buffer]
+      request: { ...task, id, pixels },
+      transferables: [pixels.data.buffer]
     };
   }
 
-  const copy = new Uint8ClampedArray(bytes);
+  // Multiple ZIP entries may reference one buffer. Transfer it once and
+  // preserve all views, copying only partial or non-transferable inputs.
+  const files: Record<string, Uint8Array> = {};
+  const buffers = new Set<ArrayBuffer>();
+  for (const [filename, bytes] of Object.entries(task.files)) {
+    const prepared = ownsWholeBuffer(bytes) ? bytes : new Uint8Array(bytes);
+    files[filename] = prepared;
+    buffers.add(prepared.buffer);
+  }
+
   return {
-    bytes: copy,
-    transferables: [copy.buffer]
+    request: { type: 'zipFiles', id, files },
+    transferables: [...buffers]
   };
 }
 
-function prepareTransferableUint8Array(
-  bytes: Uint8Array,
-  transferredBuffers: Set<ArrayBuffer>
-): {
-  bytes: Uint8Array;
-  transferables: Transferable[];
-} {
-  const buffer = bytes.buffer;
-  if (
-    buffer instanceof ArrayBuffer &&
-    bytes.byteOffset === 0 &&
-    bytes.byteLength === buffer.byteLength &&
-    !transferredBuffers.has(buffer)
-  ) {
-    transferredBuffers.add(buffer);
-    return {
-      bytes,
-      transferables: [buffer]
-    };
-  }
-
-  const copy = new Uint8Array(bytes);
-  if (copy.buffer instanceof ArrayBuffer) {
-    transferredBuffers.add(copy.buffer);
-    return {
-      bytes: copy,
-      transferables: [copy.buffer]
-    };
-  }
-
-  return {
-    bytes: copy,
-    transferables: []
-  };
+function ownsWholeBuffer<T extends Uint8Array | Uint8ClampedArray>(bytes: T): bytes is T & { buffer: ArrayBuffer } {
+  return bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength;
 }
 
 function getAbortReason(signal: AbortSignal | undefined, fallbackMessage: string): Error {
