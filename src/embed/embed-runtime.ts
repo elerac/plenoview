@@ -2,7 +2,7 @@ import type { AppHandle } from '../app/bootstrap';
 import type { ViewerBootstrapParams } from './embed-params';
 import type { EmbedViewerStateSnapshot } from './embed-state';
 import {
-  EMBED_READY_MESSAGE,
+  postEmbedReady,
   LOCAL_HANDOFF_READY_MESSAGE,
   deleteExpiredLocalFileHandoffs,
   isEmbedConfigMessage,
@@ -48,9 +48,7 @@ export function registerEmbedMessageBridge(app: AppHandle): () => void {
   };
 
   window.addEventListener('message', onMessage);
-  if (window.parent !== window) {
-    window.parent.postMessage({ type: EMBED_READY_MESSAGE }, '*');
-  }
+  postEmbedReady();
   return () => window.removeEventListener('message', onMessage);
 }
 

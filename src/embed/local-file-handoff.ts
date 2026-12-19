@@ -82,14 +82,6 @@ export function isEmbedLoadFileMessage(value: unknown): value is EmbedLoadFileMe
     isOptionalEmbedState(record.state);
 }
 
-export function isEmbedDeferredLoadMessage(value: unknown): value is EmbedDeferredLoadMessage {
-  if (!value || typeof value !== 'object') {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return record.type === EMBED_DEFERRED_LOAD_MESSAGE;
-}
-
 export function isEmbedLoadErrorMessage(value: unknown): value is EmbedLoadErrorMessage {
   if (!value || typeof value !== 'object') {
     return false;

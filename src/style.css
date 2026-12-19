@@ -163,6 +163,12 @@ body.embed-body {
   border-radius: 0;
 }
 
+/* A deferred embed has no image to pan or zoom. Let scrolling reach the host page. */
+.embed-viewer-container:has(> .embed-deferred-load-button:not(.hidden)) {
+  overscroll-behavior: auto;
+  touch-action: auto;
+}
+
 .embed-toolbar {
   position: absolute;
   z-index: 20;
