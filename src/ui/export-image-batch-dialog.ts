@@ -103,12 +103,9 @@ interface BatchPreviewJob {
   order: number;
 }
 
-interface BatchPreviewCandidate {
-  previewKey: string;
-  cellKey: string;
-  file: ExportImageBatchTarget['files'][number];
-  channel: ExportImageBatchChannelTarget;
-  screenshot: ExportScreenshotRegionItem | null;
+interface BatchPreviewCandidate extends Omit<BatchPreviewJob, 'requestId' | 'order'> {
+  input: HTMLInputElement;
+  preview: HTMLElement;
 }
 
 type ExportBatchRegionSelection = ExportScreenshotRegionItem | null;
@@ -144,6 +141,9 @@ export class ExportImageBatchDialogController implements Disposable {
   private exportProgressVisible = false;
   private exportProgressUpdate: ExportProgressUpdate | null = null;
   private previewJobSequence = 0;
+  private readonly previewCells = new Map<string, BatchPreviewCandidate>();
+  private readonly selectionGroups = new Map<HTMLInputElement, string[]>();
+  private backgroundCandidates: IterableIterator<BatchPreviewCandidate> | null = null;
   private readonly previewJobsByKey = new Map<string, BatchPreviewJob>();
   private readonly previewResourcesByKey = new Map<string, AsyncResource<string | null>>();
   private nextRequestId = 1;
@@ -225,6 +225,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.abortController = null;
     this.abortPreviewWork({ clearCache: true });
     this.resetExportProgress();
+    this.clearMatrixIndex();
     this.disposables.dispose();
   }
 
@@ -293,7 +294,6 @@ export class ExportImageBatchDialogController implements Disposable {
       this.target, this.checkedCellKeys, this.includeSplitRgbChannels, this.getSelectionRegions()
     );
     this.renderMatrix();
-    this.updateStatus();
   }
 
   openDialog(options: ExportImageBatchDialogOpenOptions = {}): void {
@@ -345,6 +345,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.setBusy(false);
     this.setError(null);
     this.elements.exportBatchDialogBackdrop.classList.add('hidden');
+    this.clearMatrixIndex();
     this.elements.exportBatchMatrix.replaceChildren();
     this.dialogMode = 'image';
     this.screenshotRegions = [];
@@ -372,7 +373,7 @@ export class ExportImageBatchDialogController implements Disposable {
       return;
     }
 
-    const rememberedSelection = this.captureRememberedSelection(this.target);
+    const rememberedSelection = this.captureRememberedSelection();
     if (rememberedSelection.checkedCellKeys.size === 0) {
       return;
     }
@@ -418,7 +419,6 @@ export class ExportImageBatchDialogController implements Disposable {
       target, this.includeSplitRgbChannels, this.getSelectionRegions()
     );
     this.renderMatrix();
-    this.updateStatus();
   }
 
   private resolveRememberedSelection(
@@ -449,18 +449,13 @@ export class ExportImageBatchDialogController implements Disposable {
       : null;
   }
 
-  private captureRememberedSelection(target: ExportImageBatchTarget): RememberedExportBatchSelection {
+  private captureRememberedSelection(): RememberedExportBatchSelection {
     return {
       mode: this.dialogMode,
       regionSignature: this.getSelectionRegionSignature(),
       regionIds: this.getSelectionRegions().map((region) => region.id),
       includeSplitRgbChannels: this.includeSplitRgbChannels,
-      checkedCellKeys: filterExportBatchCheckedCells(
-        target,
-        this.checkedCellKeys,
-        this.includeSplitRgbChannels,
-        this.getSelectionRegions()
-      )
+      checkedCellKeys: new Set(this.checkedCellKeys)
     };
   }
 
@@ -515,6 +510,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.elements.exportBatchHeightFieldLabel.textContent = 'Height';
     this.elements.exportBatchHeightInput.closest('.app-dialog-inline-field')?.classList.remove('hidden');
     this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
+    this.clearMatrixIndex();
     this.elements.exportBatchMatrix.replaceChildren();
     this.includeSplitRgbChannels = false;
     this.checkedCellKeys.clear();
@@ -563,13 +559,14 @@ export class ExportImageBatchDialogController implements Disposable {
     this.updateSplitToggleState();
     this.updateSelectionActionState();
     this.elements.exportBatchDialogSubmitButton.disabled =
-      busy || this.getSelectedEntryCount() === 0 || !this.hasValidScreenshotOutputSize();
+      busy || this.checkedCellKeys.size === 0 || !this.hasValidScreenshotOutputSize();
     this.elements.exportBatchDialogSubmitButton.textContent = busy ? 'Exporting...' : 'Export';
     this.elements.exportBatchDialogCancelButton.disabled = false;
-    if (!busy && this.open) {
-      this.renderMatrix();
-    } else {
+    if (this.open) {
       this.syncMatrixDisabledState();
+      if (!busy) {
+        this.queueCurrentPreviews();
+      }
     }
   }
 
@@ -605,24 +602,21 @@ export class ExportImageBatchDialogController implements Disposable {
       return;
     }
 
-    const count = this.getSelectedEntryCount();
+    const count = this.checkedCellKeys.size;
     this.setStatus(count === 1 ? '1 image selected.' : `${count} images selected.`);
     this.elements.exportBatchDialogSubmitButton.disabled = count === 0;
   }
 
-  private getSelectedEntryCount(): number {
-    return this.target
-      ? buildExportBatchEntries(
-        this.target,
-        this.checkedCellKeys,
-        this.includeSplitRgbChannels,
-        this.getScreenshotRegionsForRequest()
-      ).length
-      : 0;
-  }
-
   private hasValidScreenshotOutputSize(): boolean {
-    return this.dialogMode !== 'screenshot' || this.getScreenshotRegionsForRequest() !== null;
+    if (this.dialogMode !== 'screenshot') {
+      return true;
+    }
+    if (this.isMultiRegionScreenshotMode()) {
+      return parsePositiveScalePercent(this.elements.exportBatchWidthInput.value) !== null;
+    }
+    return this.screenshotRegions.length === 1 &&
+      parsePositiveInteger(this.elements.exportBatchWidthInput.value) !== null &&
+      parsePositiveInteger(this.elements.exportBatchHeightInput.value) !== null;
   }
 
   private getScreenshotRegionsForRequest(): ExportScreenshotRegionItem[] | null {
@@ -697,7 +691,6 @@ export class ExportImageBatchDialogController implements Disposable {
     this.includeSplitRgbChannels = nextIncludeSplitRgbChannels;
     this.abortPreviewWork({ clearCache: true });
     this.renderMatrix();
-    this.updateStatus();
   }
 
   private handleSelectAll(): void {
@@ -705,13 +698,10 @@ export class ExportImageBatchDialogController implements Disposable {
       return;
     }
 
-    this.checkedCellKeys = buildVisibleExportBatchCellKeys(
-      this.target,
-      this.includeSplitRgbChannels,
-      this.getSelectionRegions()
-    );
-    this.renderMatrix();
-    this.updateStatus();
+    for (const { cellKey } of this.previewCells.values()) {
+      this.checkedCellKeys.add(cellKey);
+    }
+    this.syncSelection();
   }
 
   private handleDeselectAll(): void {
@@ -720,8 +710,7 @@ export class ExportImageBatchDialogController implements Disposable {
     }
 
     this.checkedCellKeys.clear();
-    this.renderMatrix();
-    this.updateStatus();
+    this.syncSelection();
   }
 
   private handleMatrixChange(event: Event): void {
@@ -734,17 +723,13 @@ export class ExportImageBatchDialogController implements Disposable {
       return;
     }
 
-    const sessionId = input.dataset.sessionId ?? '';
-    const columnKey = input.dataset.columnKey ?? '';
-    const regionId = input.dataset.regionId ?? '';
-    if (input.dataset.batchToggle === 'row') {
-      this.setRowChecked(sessionId, input.checked);
-    } else if (input.dataset.batchToggle === 'region-row') {
-      this.setRegionRowChecked(sessionId, regionId, input.checked);
-    } else if (input.dataset.batchToggle === 'column') {
-      this.setColumnChecked(columnKey, input.checked);
-    } else if (input.dataset.batchToggle === 'cell') {
-      const key = serializeCellKey(sessionId, columnKey, regionId || null);
+    const keys = input.dataset.batchToggle === 'cell'
+      ? [serializeCellKey(input.dataset.sessionId ?? '', input.dataset.columnKey ?? '', input.dataset.regionId || null)]
+      : this.selectionGroups.get(input);
+    if (!keys) {
+      return;
+    }
+    for (const key of keys) {
       if (input.checked) {
         this.checkedCellKeys.add(key);
       } else {
@@ -752,8 +737,29 @@ export class ExportImageBatchDialogController implements Disposable {
       }
     }
 
-    this.renderMatrix();
+    this.syncSelection();
+  }
+
+  private syncSelection(): void {
+    // Keep focused checkboxes and decoded previews mounted while selecting.
+    for (const { input, cellKey } of this.previewCells.values()) {
+      const checked = this.checkedCellKeys.has(cellKey);
+      if (input.checked !== checked) {
+        input.checked = checked;
+      }
+    }
+    for (const [input, keys] of this.selectionGroups) {
+      let count = 0;
+      for (const key of keys) {
+        if (this.checkedCellKeys.has(key)) {
+          count += 1;
+        }
+      }
+      input.checked = count > 0 && count === keys.length;
+      input.indeterminate = count > 0 && count < keys.length;
+    }
     this.updateStatus();
+    this.queueCurrentPreviews();
   }
 
   private handleScreenshotSizeInput(source: 'width' | 'height'): void {
@@ -774,7 +780,6 @@ export class ExportImageBatchDialogController implements Disposable {
       this.callbacks.onScreenshotOutputScaleChange?.(outputScale);
       this.abortPreviewWork({ clearCache: true, cancelDebounce: false });
       this.renderMatrix();
-      this.updateStatus();
       return;
     }
 
@@ -810,102 +815,45 @@ export class ExportImageBatchDialogController implements Disposable {
     this.updateStatus();
   }
 
-  private setRowChecked(sessionId: string, checked: boolean): void {
-    const target = this.target;
-    if (!target) {
-      return;
-    }
-
-    const file = target.files.find((item) => item.sessionId === sessionId);
-    if (!file) {
-      return;
-    }
-
-    for (const region of expandSelectionRegions(this.getSelectionRegions())) {
-      for (const channel of getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels)) {
-        const key = serializeCellKey(file.sessionId, getColumnKeyForChannel(channel), region?.id ?? null);
-        if (checked) {
-          this.checkedCellKeys.add(key);
-        } else {
-          this.checkedCellKeys.delete(key);
-        }
-      }
-    }
-  }
-
-  private setRegionRowChecked(sessionId: string, regionId: string, checked: boolean): void {
-    const target = this.target;
-    if (!target || !regionId) {
-      return;
-    }
-
-    const file = target.files.find((item) => item.sessionId === sessionId);
-    const region = this.getSelectionRegions().find((item) => item.id === regionId) ?? null;
-    if (!file || !region) {
-      return;
-    }
-
-    for (const channel of getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels)) {
-      const key = serializeCellKey(file.sessionId, getColumnKeyForChannel(channel), region.id);
-      if (checked) {
-        this.checkedCellKeys.add(key);
-      } else {
-        this.checkedCellKeys.delete(key);
-      }
-    }
-  }
-
-  private setColumnChecked(columnKey: string, checked: boolean): void {
-    const target = this.target;
-    if (!target) {
-      return;
-    }
-
-    for (const file of target.files) {
-      if (!findChannelForColumn(getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels), columnKey)) {
-        continue;
-      }
-
-      for (const region of expandSelectionRegions(this.getSelectionRegions())) {
-        const key = serializeCellKey(file.sessionId, columnKey, region?.id ?? null);
-        if (checked) {
-          this.checkedCellKeys.add(key);
-        } else {
-          this.checkedCellKeys.delete(key);
-        }
-      }
-    }
+  private clearMatrixIndex(): void {
+    this.previewCells.clear();
+    this.selectionGroups.clear();
+    this.backgroundCandidates = null;
   }
 
   private renderMatrix(): void {
+    this.clearMatrixIndex();
     const target = this.target;
     this.updateSplitToggleState();
     if (!target || target.files.length === 0) {
       this.elements.exportBatchMatrix.replaceChildren(createExportBatchEmptyState('No open files'));
-      this.updateSelectionActionState();
+      this.updateStatus();
       return;
     }
 
     const columns = buildExportBatchColumns(target.files, this.includeSplitRgbChannels);
     if (columns.length === 0) {
       this.elements.exportBatchMatrix.replaceChildren(createExportBatchEmptyState('No exportable channels'));
-      this.updateSelectionActionState();
+      this.updateStatus();
       return;
     }
 
     const table = document.createElement('table');
     table.className = 'export-batch-table';
+    const columnKeys = new Map<string, string[]>();
     table.append(
-      this.createMatrixHeader(columns, target),
-      this.createMatrixBody(columns, target)
+      this.createMatrixHeader(columns, columnKeys),
+      this.createMatrixBody(columns, columnKeys, target)
     );
     this.elements.exportBatchMatrix.replaceChildren(table);
     this.syncMatrixDisabledState();
-    this.updateSelectionActionState();
-    this.queueVisiblePreviews(columns, target);
+    this.syncSelection();
   }
 
-  private createMatrixHeader(columns: ExportBatchColumn[], target: ExportImageBatchTarget): HTMLTableSectionElement {
+  private createMatrixHeader(
+    columns: ExportBatchColumn[],
+    columnKeys: Map<string, string[]>
+  ): HTMLTableSectionElement {
     const thead = document.createElement('thead');
     const row = document.createElement('tr');
     const selectionRegions = this.getSelectionRegions();
@@ -929,21 +877,6 @@ export class ExportImageBatchDialogController implements Disposable {
       th.className = 'export-batch-channel-cell';
       th.scope = 'col';
 
-      const enabledCellCount = target.files.reduce((count, file) => {
-        const channel = findChannelForColumn(getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels), column.key);
-        return count + (channel ? expandSelectionRegions(selectionRegions).length : 0);
-      }, 0);
-      const checkedCellCount = target.files.reduce((count, file) => {
-        const channel = findChannelForColumn(getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels), column.key);
-        if (!channel) {
-          return count;
-        }
-
-        return count + expandSelectionRegions(selectionRegions).reduce((innerCount, region) => (
-          innerCount + (this.checkedCellKeys.has(serializeCellKey(file.sessionId, column.key, region?.id ?? null)) ? 1 : 0)
-        ), 0);
-      }, 0);
-
       const label = document.createElement('label');
       label.className = 'export-batch-column-toggle';
 
@@ -951,9 +884,9 @@ export class ExportImageBatchDialogController implements Disposable {
       input.type = 'checkbox';
       input.dataset.batchToggle = 'column';
       input.dataset.columnKey = column.key;
-      input.checked = enabledCellCount > 0 && checkedCellCount === enabledCellCount;
-      input.indeterminate = checkedCellCount > 0 && checkedCellCount < enabledCellCount;
-      input.disabled = enabledCellCount === 0;
+      const keys: string[] = [];
+      this.selectionGroups.set(input, keys);
+      columnKeys.set(column.key, keys);
 
       const text = document.createElement('span');
       text.className = 'export-batch-channel-label';
@@ -969,28 +902,41 @@ export class ExportImageBatchDialogController implements Disposable {
     return thead;
   }
 
-  private createMatrixBody(columns: ExportBatchColumn[], target: ExportImageBatchTarget): HTMLTableSectionElement {
+  private createMatrixBody(
+    columns: ExportBatchColumn[],
+    columnKeys: Map<string, string[]>,
+    target: ExportImageBatchTarget
+  ): HTMLTableSectionElement {
     const tbody = document.createElement('tbody');
     const regions = this.getMatrixRegions();
     const rowRegions: ExportBatchRegionSelection[] = regions.length > 1 ? regions : [null];
 
     for (const file of target.files) {
+      const channels = indexVisibleBatchChannels(file.channels, this.includeSplitRgbChannels);
+      const fileKeys: string[] = [];
       for (const [regionIndex, region] of rowRegions.entries()) {
+        const regionKeys: string[] = [];
         const row = document.createElement('tr');
         if (regionIndex === 0) {
-          row.append(this.createFileHeader(file, columns, rowRegions));
+          row.append(this.createFileHeader(file, fileKeys, rowRegions));
         }
 
         if (region) {
-          row.append(this.createRegionHeader(file, columns, region));
+          row.append(this.createRegionHeader(file, regionKeys, region));
         }
 
         for (const column of columns) {
           const td = document.createElement('td');
           td.className = 'export-batch-channel-cell';
-          const channel = findChannelForColumn(getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels), column.key);
+          const channel = channels.get(column.key);
           if (channel) {
-            td.append(this.createCellToggle(file, column.key, channel, region));
+            const key = serializeCellKey(file.sessionId, column.key, region?.id ?? null);
+            fileKeys.push(key);
+            columnKeys.get(column.key)?.push(key);
+            if (region) {
+              regionKeys.push(key);
+            }
+            td.append(this.createCellToggle(file, column.key, channel, region, key));
           } else {
             const disabled = document.createElement('span');
             disabled.className = 'export-batch-cell-disabled';
@@ -1009,7 +955,7 @@ export class ExportImageBatchDialogController implements Disposable {
 
   private createFileHeader(
     file: ExportImageBatchTarget['files'][number],
-    columns: ExportBatchColumn[],
+    enabledKeys: string[],
     regions: ExportBatchRegionSelection[] = [null]
   ): HTMLTableCellElement {
     const th = document.createElement('th');
@@ -1019,11 +965,6 @@ export class ExportImageBatchDialogController implements Disposable {
       th.rowSpan = regions.length;
     }
 
-    const enabledKeys = regions.flatMap((region) => columns
-      .filter((column) => findChannelForColumn(getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels), column.key))
-      .map((column) => serializeCellKey(file.sessionId, column.key, region?.id ?? null)));
-    const checkedCount = enabledKeys.reduce((count, key) => count + (this.checkedCellKeys.has(key) ? 1 : 0), 0);
-
     const label = document.createElement('label');
     label.className = 'export-batch-file-toggle';
 
@@ -1031,9 +972,7 @@ export class ExportImageBatchDialogController implements Disposable {
     input.type = 'checkbox';
     input.dataset.batchToggle = 'row';
     input.dataset.sessionId = file.sessionId;
-    input.checked = enabledKeys.length > 0 && checkedCount === enabledKeys.length;
-    input.indeterminate = checkedCount > 0 && checkedCount < enabledKeys.length;
-    input.disabled = enabledKeys.length === 0;
+    this.selectionGroups.set(input, enabledKeys);
 
     label.append(input, createFileLabel(file));
     th.append(label);
@@ -1042,17 +981,12 @@ export class ExportImageBatchDialogController implements Disposable {
 
   private createRegionHeader(
     file: ExportImageBatchTarget['files'][number],
-    columns: ExportBatchColumn[],
+    enabledKeys: string[],
     region: ExportScreenshotRegionItem
   ): HTMLTableCellElement {
     const th = document.createElement('th');
     th.className = 'export-batch-region-cell';
     th.scope = 'row';
-
-    const enabledKeys = columns
-      .filter((column) => findChannelForColumn(getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels), column.key))
-      .map((column) => serializeCellKey(file.sessionId, column.key, region.id));
-    const checkedCount = enabledKeys.reduce((count, key) => count + (this.checkedCellKeys.has(key) ? 1 : 0), 0);
 
     const label = document.createElement('label');
     label.className = 'export-batch-region-toggle';
@@ -1063,9 +997,7 @@ export class ExportImageBatchDialogController implements Disposable {
     input.dataset.batchToggle = 'region-row';
     input.dataset.sessionId = file.sessionId;
     input.dataset.regionId = region.id;
-    input.checked = enabledKeys.length > 0 && checkedCount === enabledKeys.length;
-    input.indeterminate = checkedCount > 0 && checkedCount < enabledKeys.length;
-    input.disabled = enabledKeys.length === 0;
+    this.selectionGroups.set(input, enabledKeys);
 
     const text = document.createElement('span');
     text.className = 'export-batch-region-label';
@@ -1084,7 +1016,8 @@ export class ExportImageBatchDialogController implements Disposable {
     file: ExportImageBatchTarget['files'][number],
     columnKey: string,
     channel: ExportImageBatchChannelTarget,
-    region: ExportBatchRegionSelection = null
+    region: ExportBatchRegionSelection,
+    cellKey: string
   ): HTMLLabelElement {
     const label = document.createElement('label');
     label.className = 'export-batch-cell-toggle';
@@ -1098,50 +1031,35 @@ export class ExportImageBatchDialogController implements Disposable {
     if (region) {
       input.dataset.regionId = region.id;
     }
-    input.checked = this.checkedCellKeys.has(serializeCellKey(file.sessionId, columnKey, region?.id ?? null));
-
-    label.append(input, this.createCellPreview(file, columnKey, channel, region));
+    const previewKey = region ? serializeBatchRegionPreviewKey(cellKey, region) : cellKey;
+    const { dataUrl, isPending, isUnavailable } = this.getPreviewPresentation(previewKey);
+    const preview = createBatchCellPreview(previewKey, dataUrl, isPending, isUnavailable);
+    this.previewCells.set(previewKey, { previewKey, cellKey, file, channel, screenshot: region, input, preview });
+    label.append(input, preview);
     return label;
   }
 
-  private createCellPreview(
-    file: ExportImageBatchTarget['files'][number],
-    columnKey: string,
-    _channel: ExportImageBatchChannelTarget,
-    region: ExportBatchRegionSelection = null
-  ): HTMLElement {
-    const previewKey = this.createPreviewKey(file.sessionId, columnKey, region);
-    const { dataUrl, isPending, isUnavailable } = this.getPreviewPresentation(previewKey);
-    return createBatchCellPreview(previewKey, dataUrl, isPending, isUnavailable);
-  }
-
-  private createPreviewKey(
-    sessionId: string,
-    columnKey: string,
-    region: ExportBatchRegionSelection = null
-  ): string {
-    const cellKey = serializeCellKey(sessionId, columnKey, region?.id ?? null);
-    return region ? serializeBatchRegionPreviewKey(cellKey, region) : cellKey;
-  }
-
-  private queueVisiblePreviews(columns: ExportBatchColumn[], target: ExportImageBatchTarget): void {
-    if (this.disposed || this.busy || !this.open || !this.hasValidScreenshotOutputSize()) {
+  private queueCurrentPreviews(): void {
+    if (
+      this.disposed || this.busy || !this.open ||
+      this.previewResourcesByKey.size === this.previewCells.size ||
+      !this.hasValidScreenshotOutputSize()
+    ) {
       return;
     }
 
-    const candidates = this.buildPreviewCandidates(columns, target);
-    const visiblePreviewKeys = this.collectVisiblePreviewKeys(candidates);
-    let queued = this.queuePreviewCandidateGroup(candidates, (candidate) => (
+    const visiblePreviewKeys = this.collectVisiblePreviewKeys();
+    let queued = this.queuePreviewCandidateGroup((candidate) => (
       visiblePreviewKeys.has(candidate.previewKey) && this.checkedCellKeys.has(candidate.cellKey)
     ));
-    queued = this.queuePreviewCandidateGroup(candidates, (candidate) => (
+    queued = this.queuePreviewCandidateGroup((candidate) => (
       visiblePreviewKeys.has(candidate.previewKey) && !this.checkedCellKeys.has(candidate.cellKey)
     )) || queued;
-    queued = this.queuePreviewCandidateGroup(candidates, (candidate) => (
+    queued = this.queuePreviewCandidateGroup((candidate) => (
       !visiblePreviewKeys.has(candidate.previewKey) && this.checkedCellKeys.has(candidate.cellKey)
     )) || queued;
     if (!queued) {
-      queued = this.queueNextBackgroundPreviewJob(columns, target);
+      queued = this.queueNextBackgroundPreviewJob();
     }
 
     if (queued) {
@@ -1149,97 +1067,32 @@ export class ExportImageBatchDialogController implements Disposable {
     }
   }
 
-  private buildPreviewCandidates(
-    columns: ExportBatchColumn[],
-    target: ExportImageBatchTarget
-  ): BatchPreviewCandidate[] {
-    const candidates: BatchPreviewCandidate[] = [];
-    const regions = this.getMatrixRegions();
-    const rowRegions: ExportBatchRegionSelection[] = regions.length > 1 ? regions : [null];
-    for (const file of target.files) {
-      const visibleChannels = getVisibleBatchChannels(file.channels, this.includeSplitRgbChannels);
-      for (const region of rowRegions) {
-        for (const column of columns) {
-          const channel = findChannelForColumn(visibleChannels, column.key);
-          if (!channel) {
-            continue;
-          }
-
-          const cellKey = serializeCellKey(file.sessionId, column.key, region?.id ?? null);
-          candidates.push({
-            previewKey: this.createPreviewKey(file.sessionId, column.key, region),
-            cellKey,
-            file,
-            channel,
-            screenshot: region ?? this.getSingleScreenshotRegionForRequest()
-          });
-        }
-      }
-    }
-
-    return candidates;
-  }
-
-  private queuePreviewCandidateGroup(
-    candidates: BatchPreviewCandidate[],
-    predicate: (candidate: BatchPreviewCandidate) => boolean
-  ): boolean {
+  private queuePreviewCandidateGroup(predicate: (candidate: BatchPreviewCandidate) => boolean): boolean {
     let queued = false;
-    for (const candidate of candidates) {
-      if (!predicate(candidate)) {
-        continue;
+    for (const candidate of this.previewCells.values()) {
+      if (predicate(candidate)) {
+        queued = this.queuePreviewJob(candidate) || queued;
       }
-
-      queued = this.queuePreviewJob(
-        candidate.previewKey,
-        candidate.cellKey,
-        candidate.file,
-        candidate.channel,
-        candidate.screenshot
-      ) || queued;
     }
-
     return queued;
   }
 
-  private queueNextBackgroundPreviewJob(
-    columns: ExportBatchColumn[] | null = null,
-    target: ExportImageBatchTarget | null = null
-  ): boolean {
-    const resolvedTarget = target ?? this.target;
-    if (!resolvedTarget || this.disposed || this.busy || !this.open || !this.hasValidScreenshotOutputSize()) {
+  private queueNextBackgroundPreviewJob(): boolean {
+    if (!this.target || this.disposed || this.busy || !this.open || !this.hasValidScreenshotOutputSize()) {
       return false;
     }
 
-    const resolvedColumns = columns ?? buildExportBatchColumns(resolvedTarget.files, this.includeSplitRgbChannels);
-    const candidates = this.buildPreviewCandidates(resolvedColumns, resolvedTarget);
-    for (const candidate of candidates) {
-      if (
-        this.previewResourcesByKey.has(candidate.previewKey) ||
-        this.previewJobsByKey.has(candidate.previewKey)
-      ) {
-        continue;
+    this.backgroundCandidates ??= this.previewCells.values();
+    for (const candidate of this.backgroundCandidates) {
+      if (this.queuePreviewJob(candidate)) {
+        return true;
       }
-
-      return this.queuePreviewJob(
-        candidate.previewKey,
-        candidate.cellKey,
-        candidate.file,
-        candidate.channel,
-        candidate.screenshot
-      );
     }
 
     return false;
   }
 
-  private queuePreviewJob(
-    previewKey: string,
-    cellKey: string,
-    file: ExportImageBatchTarget['files'][number],
-    channel: ExportImageBatchChannelTarget,
-    screenshot: ExportScreenshotRegionItem | null
-  ): boolean {
+  private queuePreviewJob({ previewKey, cellKey, file, channel, screenshot }: BatchPreviewCandidate): boolean {
     if (
       this.disposed ||
       this.busy ||
@@ -1257,27 +1110,13 @@ export class ExportImageBatchDialogController implements Disposable {
       cellKey,
       file,
       channel,
-      screenshot,
+      screenshot: screenshot ?? this.getSingleScreenshotRegionForRequest(),
       requestId,
       order: this.previewJobSequence
     });
     this.previewJobSequence += 1;
-    this.updatePreviewElements(previewKey);
+    this.updatePreviewElement(previewKey);
     return true;
-  }
-
-  private queueCurrentPreviews(): void {
-    const target = this.target;
-    if (!target || target.files.length === 0) {
-      return;
-    }
-
-    const columns = buildExportBatchColumns(target.files, this.includeSplitRgbChannels);
-    if (columns.length === 0) {
-      return;
-    }
-
-    this.queueVisiblePreviews(columns, target);
   }
 
   private startPreviewProcessing(): void {
@@ -1381,7 +1220,7 @@ export class ExportImageBatchDialogController implements Disposable {
     const request = this.createPreviewRequest(job);
     if (!request) {
       this.previewResourcesByKey.delete(job.previewKey);
-      this.updatePreviewElements(job.previewKey);
+      this.updatePreviewElement(job.previewKey);
       return;
     }
 
@@ -1410,7 +1249,7 @@ export class ExportImageBatchDialogController implements Disposable {
       this.previewResourcesByKey.set(job.previewKey, errorResource(job.previewKey, error, 'Preview failed.'));
     } finally {
       if (generation === this.previewGeneration) {
-        this.updatePreviewElements(job.previewKey);
+        this.updatePreviewElement(job.previewKey);
       }
     }
   }
@@ -1439,6 +1278,11 @@ export class ExportImageBatchDialogController implements Disposable {
   private takeNextPreviewJob(): BatchPreviewJob | null {
     let selectedJob: BatchPreviewJob | null = null;
     let selectedPriority = Number.POSITIVE_INFINITY;
+    if (this.previewJobsByKey.size === 1) {
+      const job = this.previewJobsByKey.values().next().value!;
+      this.previewJobsByKey.delete(job.previewKey);
+      return job;
+    }
     const visiblePreviewKeys = this.collectVisiblePreviewKeys();
 
     for (const job of this.previewJobsByKey.values()) {
@@ -1474,10 +1318,7 @@ export class ExportImageBatchDialogController implements Disposable {
     return checked ? 2 : 3;
   }
 
-  private collectVisiblePreviewKeys(candidates: BatchPreviewCandidate[] | null = null): Set<string> {
-    const candidateKeys = candidates
-      ? new Set(candidates.map((candidate) => candidate.previewKey))
-      : null;
+  private collectVisiblePreviewKeys(): Set<string> {
     const visiblePreviewKeys = new Set<string>();
     const matrixRect = this.elements.exportBatchMatrix.getBoundingClientRect();
     const viewportRect = this.previewViewport.getBoundingClientRect();
@@ -1495,25 +1336,10 @@ export class ExportImageBatchDialogController implements Disposable {
       visibleBounds.right <= visibleBounds.left ||
       visibleBounds.bottom <= visibleBounds.top
     ) {
-      if (candidateKeys) {
-        return candidateKeys;
-      }
-
-      for (const element of this.elements.exportBatchMatrix.querySelectorAll<HTMLElement>('[data-preview-key]')) {
-        const previewKey = element.dataset.previewKey;
-        if (previewKey) {
-          visiblePreviewKeys.add(previewKey);
-        }
-      }
-      return visiblePreviewKeys;
+      return new Set(this.previewCells.keys());
     }
 
-    for (const element of this.elements.exportBatchMatrix.querySelectorAll<HTMLElement>('[data-preview-key]')) {
-      const previewKey = element.dataset.previewKey;
-      if (!previewKey || (candidateKeys && !candidateKeys.has(previewKey))) {
-        continue;
-      }
-
+    for (const [previewKey, { preview: element }] of this.previewCells) {
       const rect = element.getBoundingClientRect();
       if (
         rect.bottom >= visibleBounds.top &&
@@ -1659,6 +1485,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.previewAbortController?.abort(createAbortError('Batch export preview cancelled.'));
     this.previewAbortController = null;
     this.previewJobsByKey.clear();
+    this.backgroundCandidates = null;
     this.cancelPreviewReprioritization();
     if (options.cancelDebounce !== false) {
       this.cancelScreenshotPreviewRefresh();
@@ -1694,27 +1521,26 @@ export class ExportImageBatchDialogController implements Disposable {
     this.screenshotPreviewDebounceHandle = null;
   }
 
-  private updatePreviewElements(previewKey: string): void {
-    const { dataUrl, isPending, isUnavailable } = this.getPreviewPresentation(previewKey);
-    for (const element of this.elements.exportBatchMatrix.querySelectorAll<HTMLElement>('[data-preview-key]')) {
-      if (element.dataset.previewKey === previewKey) {
-        updateBatchPreviewElement(element, dataUrl, isPending, isUnavailable);
-      }
+  private updatePreviewElement(previewKey: string): void {
+    const cell = this.previewCells.get(previewKey);
+    if (cell) {
+      const { dataUrl, isPending, isUnavailable } = this.getPreviewPresentation(previewKey);
+      updateBatchCellPreview(cell.preview, dataUrl, isPending, isUnavailable);
     }
   }
 
   private updateAllPreviewElements(): void {
-    for (const element of this.elements.exportBatchMatrix.querySelectorAll<HTMLElement>('[data-preview-key]')) {
-      const previewKey = element.dataset.previewKey ?? '';
-      const { dataUrl, isPending, isUnavailable } = this.getPreviewPresentation(previewKey);
-      updateBatchPreviewElement(element, dataUrl, isPending, isUnavailable);
+    for (const previewKey of this.previewCells.keys()) {
+      this.updatePreviewElement(previewKey);
     }
   }
 
   private syncMatrixDisabledState(): void {
-    const inputs = this.elements.exportBatchMatrix.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    for (const input of inputs) {
-      input.disabled = this.busy || input.disabled;
+    for (const { input } of this.previewCells.values()) {
+      input.disabled = this.busy;
+    }
+    for (const [input, keys] of this.selectionGroups) {
+      input.disabled = this.busy || keys.length === 0;
     }
   }
 
@@ -1733,17 +1559,8 @@ export class ExportImageBatchDialogController implements Disposable {
   }
 
   private updateSelectionActionState(): void {
-    const visibleCellKeys = this.target
-      ? buildVisibleExportBatchCellKeys(this.target, this.includeSplitRgbChannels, this.getSelectionRegions())
-      : new Set<string>();
-    const visibleCellCount = visibleCellKeys.size;
-    let selectedVisibleCellCount = 0;
-
-    for (const key of visibleCellKeys) {
-      if (this.checkedCellKeys.has(key)) {
-        selectedVisibleCellCount += 1;
-      }
-    }
+    const visibleCellCount = this.previewCells.size;
+    const selectedVisibleCellCount = this.checkedCellKeys.size;
 
     this.elements.exportBatchSelectAllButton.disabled =
       this.busy || visibleCellCount === 0 || selectedVisibleCellCount === visibleCellCount;
@@ -1793,7 +1610,7 @@ export class ExportImageBatchDialogController implements Disposable {
       this.setError('Select at least one image.');
       return;
     }
-    const rememberedSelection = this.captureRememberedSelection(target);
+    const rememberedSelection = this.captureRememberedSelection();
     this.rememberedSelection = rememberedSelection;
 
     this.elements.exportBatchArchiveFilenameInput.value = archiveFilename;
@@ -2011,10 +1828,10 @@ export function buildVisibleExportBatchCellKeys(
   const regions = expandSelectionRegions(screenshotRegions);
 
   for (const file of target.files) {
-    const visibleChannels = getVisibleBatchChannels(file.channels, includeSplitRgbChannels);
+    const visibleChannels = indexVisibleBatchChannels(file.channels, includeSplitRgbChannels);
     for (const region of regions) {
       for (const column of columns) {
-        if (findChannelForColumn(visibleChannels, column.key)) {
+        if (visibleChannels.has(column.key)) {
           checked.add(serializeCellKey(file.sessionId, column.key, region?.id ?? null));
         }
       }
@@ -2059,11 +1876,11 @@ export function buildExportBatchEntries(
   const entries: ExportImageBatchEntryRequest[] = [];
 
   for (const file of target.files) {
-    const visibleChannels = getVisibleBatchChannels(file.channels, includeSplitRgbChannels);
+    const visibleChannels = indexVisibleBatchChannels(file.channels, includeSplitRgbChannels);
     const filenameSourceValue = resolveExportBatchFilenameSource(file, filenameSource);
     for (const region of regionSelections) {
       for (const column of columns) {
-        const channel = findChannelForColumn(visibleChannels, column.key);
+        const channel = visibleChannels.get(column.key);
         if (!channel) {
           continue;
         }
@@ -2269,15 +2086,6 @@ function createBatchCellPreview(
   return element;
 }
 
-function updateBatchPreviewElement(
-  element: HTMLElement,
-  dataUrl: string | null | undefined,
-  isPending: boolean,
-  isUnavailable: boolean
-): void {
-  updateBatchCellPreview(element, dataUrl, isPending, isUnavailable);
-}
-
 function updateBatchCellPreview(
   element: HTMLElement,
   dataUrl: string | null | undefined,
@@ -2420,11 +2228,19 @@ function getColumnKeyForChannel(channel: Pick<ExportImageBatchChannelTarget, 'la
   return channel.label;
 }
 
-function findChannelForColumn(
+function indexVisibleBatchChannels(
   channels: ExportImageBatchChannelTarget[],
-  columnKey: string
-): ExportImageBatchChannelTarget | null {
-  return channels.find((channel) => getColumnKeyForChannel(channel) === columnKey) ?? null;
+  includeSplitRgbChannels: boolean
+): Map<string, ExportImageBatchChannelTarget> {
+  const byColumn = new Map<string, ExportImageBatchChannelTarget>();
+  for (const channel of getVisibleBatchChannels(channels, includeSplitRgbChannels)) {
+    const key = getColumnKeyForChannel(channel);
+    // Repeated labels share a column. The first visible match wins.
+    if (!byColumn.has(key)) {
+      byColumn.set(key, channel);
+    }
+  }
+  return byColumn;
 }
 
 function serializeCellKey(sessionId: string, columnKey: string, regionId: string | null = null): string {
