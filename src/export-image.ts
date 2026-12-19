@@ -14,6 +14,7 @@ export {
 } from './export/export-pixels';
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+const PNG_CHUNK_OVERHEAD = 12; // Length, type, and CRC32
 const PNG_BYTES_PER_PIXEL = 4;
 const PNG_COLOR_TYPE_RGBA = 6;
 const PNG_BIT_DEPTH_8 = 8;
@@ -52,34 +53,41 @@ export async function createPngBlobFromPixels(
   options: CreatePngBlobFromPixelsOptions = {}
 ): Promise<Blob> {
   const pngBytes = createPngBytesFromPixels(pixels, options);
-  const pngBuffer = pngBytes.buffer.slice(
-    pngBytes.byteOffset,
-    pngBytes.byteOffset + pngBytes.byteLength
-  ) as ArrayBuffer;
-  return new Blob([pngBuffer], { type: 'image/png' });
+  return new Blob([pngBytes], { type: 'image/png' });
 }
 
 export function createPngBytesFromPixels(
   pixels: ExportImagePixels,
   options: CreatePngBlobFromPixelsOptions = {}
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   assertValidPngPixels(pixels);
 
   const compressionLevel = options.compressionLevel ?? DEFAULT_PNG_COMPRESSION_LEVEL;
   const imageData = createFilteredPngScanlines(pixels);
   const compressedImageData = zlibSync(imageData, { level: compressionLevel });
   const chunks = [
-    PNG_SIGNATURE,
-    createPngChunk('IHDR', createPngIhdrData(pixels.width, pixels.height)),
-    createPngChunk('IDAT', compressedImageData),
-    createPngChunk('IEND', new Uint8Array())
-  ];
-  const totalByteLength = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    ['IHDR', createPngIhdrData(pixels.width, pixels.height)],
+    ['IDAT', compressedImageData],
+    ['IEND', new Uint8Array()]
+  ] as const;
+  const totalByteLength = chunks.reduce(
+    (total, [, data]) => total + PNG_CHUNK_OVERHEAD + data.byteLength,
+    PNG_SIGNATURE.byteLength
+  );
   const pngBytes = new Uint8Array(totalByteLength);
-  let outputOffset = 0;
-  for (const chunk of chunks) {
-    pngBytes.set(chunk, outputOffset);
-    outputOffset += chunk.byteLength;
+  const view = new DataView(pngBytes.buffer);
+  pngBytes.set(PNG_SIGNATURE);
+
+  // Write directly into the final buffer to avoid a second copy of IDAT.
+  let offset = PNG_SIGNATURE.byteLength;
+  for (const [type, data] of chunks) {
+    view.setUint32(offset, data.byteLength);
+    for (let i = 0; i < 4; i += 1) {
+      pngBytes[offset + 4 + i] = type.charCodeAt(i);
+    }
+    pngBytes.set(data, offset + 8);
+    view.setUint32(offset + 8 + data.byteLength, computeCrc32(pngBytes, offset + 4, 4 + data.byteLength));
+    offset += PNG_CHUNK_OVERHEAD + data.byteLength;
   }
 
   return pngBytes;
@@ -125,56 +133,50 @@ function createPngIhdrData(width: number, height: number): Uint8Array {
 function createFilteredPngScanlines(pixels: ExportImagePixels): Uint8Array {
   const rowByteLength = pixels.width * PNG_BYTES_PER_PIXEL;
   const output = new Uint8Array(pixels.height * (rowByteLength + 1));
-  const candidates = Array.from({ length: 5 }, () => new Uint8Array(rowByteLength));
+  // Signed views wrap each difference to a byte for PNG's absolute-error score.
+  // Copying the chosen row to Uint8Array preserves those same bits.
+  const sub = new Int8Array(rowByteLength);
+  const up = new Int8Array(rowByteLength);
+  const average = new Int8Array(rowByteLength);
+  const paeth = new Int8Array(rowByteLength);
+  const data = pixels.data;
+  const signedData = new Int8Array(data.buffer, data.byteOffset, data.byteLength);
 
   for (let y = 0; y < pixels.height; y += 1) {
     const rowStart = y * rowByteLength;
-    let bestFilterType = 0;
-    let bestScore = Number.POSITIVE_INFINITY;
+    let noneScore = 0;
+    let subScore = 0;
+    let upScore = 0;
+    let averageScore = 0;
+    let paethScore = 0;
 
-    for (let filterType = 0; filterType < candidates.length; filterType += 1) {
-      const candidate = candidates[filterType];
-      let score = 0;
+    for (let x = 0; x < rowByteLength; x += 1) {
+      const index = rowStart + x;
+      const raw = data[index];
+      const left = x >= PNG_BYTES_PER_PIXEL ? data[index - PNG_BYTES_PER_PIXEL] : 0;
+      const above = y > 0 ? data[index - rowByteLength] : 0;
+      const aboveLeft = y > 0 && x >= PNG_BYTES_PER_PIXEL ? data[index - rowByteLength - PNG_BYTES_PER_PIXEL] : 0;
+      sub[x] = raw - left;
+      up[x] = raw - above;
+      average[x] = raw - Math.floor((left + above) / 2);
+      paeth[x] = raw - paethPredictor(left, above, aboveLeft);
 
-      for (let x = 0; x < rowByteLength; x += 1) {
-        const raw = pixels.data[rowStart + x];
-        const left = x >= PNG_BYTES_PER_PIXEL ? pixels.data[rowStart + x - PNG_BYTES_PER_PIXEL] : 0;
-        const up = y > 0 ? pixels.data[rowStart - rowByteLength + x] : 0;
-        const upLeft = y > 0 && x >= PNG_BYTES_PER_PIXEL
-          ? pixels.data[rowStart - rowByteLength + x - PNG_BYTES_PER_PIXEL]
-          : 0;
-        const filtered = filterPngByte(filterType, raw, left, up, upLeft);
-        candidate[x] = filtered;
-        score += Math.abs(toSignedByte(filtered));
-      }
-
-      if (score < bestScore) {
-        bestScore = score;
-        bestFilterType = filterType;
-      }
+      noneScore += Math.abs(signedData[index]);
+      subScore += Math.abs(sub[x]);
+      upScore += Math.abs(up[x]);
+      averageScore += Math.abs(average[x]);
+      paethScore += Math.abs(paeth[x]);
     }
 
+    const scores = [noneScore, subScore, upScore, averageScore, paethScore];
+    const bestFilterType = scores.indexOf(Math.min(...scores));
+    const candidates = [data.subarray(rowStart, rowStart + rowByteLength), sub, up, average, paeth];
     const outputRowStart = y * (rowByteLength + 1);
     output[outputRowStart] = bestFilterType;
     output.set(candidates[bestFilterType], outputRowStart + 1);
   }
 
   return output;
-}
-
-function filterPngByte(filterType: number, raw: number, left: number, up: number, upLeft: number): number {
-  switch (filterType) {
-    case 1:
-      return (raw - left) & 0xff;
-    case 2:
-      return (raw - up) & 0xff;
-    case 3:
-      return (raw - Math.floor((left + up) / 2)) & 0xff;
-    case 4:
-      return (raw - paethPredictor(left, up, upLeft)) & 0xff;
-    default:
-      return raw;
-  }
 }
 
 function paethPredictor(left: number, up: number, upLeft: number): number {
@@ -192,29 +194,6 @@ function paethPredictor(left: number, up: number, upLeft: number): number {
   }
 
   return upLeft;
-}
-
-function toSignedByte(value: number): number {
-  return value < 128 ? value : value - 256;
-}
-
-function createPngChunk(type: string, data: Uint8Array): Uint8Array {
-  const chunk = new Uint8Array(12 + data.byteLength);
-  const view = new DataView(chunk.buffer);
-  const typeBytes = createPngChunkTypeBytes(type);
-  view.setUint32(0, data.byteLength);
-  chunk.set(typeBytes, 4);
-  chunk.set(data, 8);
-  view.setUint32(8 + data.byteLength, computeCrc32(chunk, 4, 4 + data.byteLength));
-  return chunk;
-}
-
-function createPngChunkTypeBytes(type: string): Uint8Array {
-  if (!/^[A-Za-z]{4}$/.test(type)) {
-    throw new Error(`Invalid PNG chunk type: ${type}`);
-  }
-
-  return Uint8Array.from(type, (character) => character.charCodeAt(0));
 }
 
 const CRC32_TABLE = createCrc32Table();

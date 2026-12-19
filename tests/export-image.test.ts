@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { unzlibSync } from 'fflate';
 import { DEFAULT_DISPLAY_GAMMA, linearToDisplayGammaByte } from '../src/color';
@@ -329,7 +330,7 @@ describe('export image pixels', () => {
     const chunks = readPngChunks(bytes);
     const imageData = inflatePngImageData(chunks);
     const decodedPixels = decodeFilteredPngRgba(imageData, pixels.width, pixels.height);
-    const blob = await createPngBlobFromPixels(pixels, { compressionLevel: 0 });
+    const blob = await createPngBlobFromPixels(pixels, { compressionLevel: 9 });
 
     expect(Array.from(bytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     expect(chunks.map((chunk) => chunk.type)).toEqual(['IHDR', 'IDAT', 'IEND']);
@@ -337,7 +338,26 @@ describe('export image pixels', () => {
     expect(chunks[0].data[9]).toBe(6);
     expect(Array.from(decodedPixels)).toEqual(Array.from(pixels.data));
     expect(blob.type).toBe('image/png');
-    expect(new Uint8Array(await blob.arrayBuffer()).slice(0, 8)).toEqual(bytes.slice(0, 8));
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('preserves all five PNG filter choices and wraps signed differences for a pixel subarray', () => {
+    const rows = [
+      [0, 0, 0],      // None wins ties.
+      [64, 64, 64],   // Sub
+      [64, 64, 64],   // Up
+      [32, 48, 56],   // Average
+      [64, 64, 64],   // Paeth
+      [255, 254, 253] // Sub encodes three -1 differences.
+    ];
+    const data = new Uint8ClampedArray([255, ...rows.flat().flatMap((v) => [v, v, v, v])]).subarray(1);
+    const pixels = { width: 3, height: rows.length, data };
+    const bytes = createPngBytesFromPixels(pixels, { compressionLevel: 0 });
+    const scanlines = inflatePngImageData(readPngChunks(bytes));
+    const stride = pixels.width * 4 + 1;
+
+    expect(rows.map((_, y) => scanlines[y * stride])).toEqual([0, 1, 2, 3, 4, 1]);
+    expect(Array.from(decodeFilteredPngRgba(scanlines, pixels.width, pixels.height))).toEqual(Array.from(data));
   });
 
   it('parses PNG compression levels', () => {
@@ -412,6 +432,7 @@ function readPngChunks(bytes: Uint8Array): PngChunk[] {
     const typeOffset = offset + 4;
     const dataOffset = typeOffset + 4;
     const type = String.fromCharCode(...bytes.slice(typeOffset, dataOffset));
+    expect(view.getUint32(dataOffset + length)).toBe(crc32(bytes.subarray(typeOffset, dataOffset + length)));
     chunks.push({
       type,
       data: bytes.slice(dataOffset, dataOffset + length)
