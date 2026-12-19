@@ -105,3 +105,7 @@ The viewer composites alpha over the background on screen. Full-image PNG export
 **Settings > Display Cache Budget** defaults to **Automatic**. Fixed options are 64, 128, 256, 512, and 1024 MB. The viewer remembers this choice locally.
 
 The budget controls retained GPU textures and CPU display buffers. The memory breakdown also includes decoded pixels and analysis data. Decoded files remain in memory until closed, and active resources can exceed the budget. Close unused files to release decoded pixels. Browser and driver overhead can raise total memory use further.
+
+When you open a folder, the viewer estimates how much memory it needs to decode each file, including pixels outside the display window. If a file exceeds the background loading limit on its own, the viewer skips it and loads the remaining files. You can open that file individually or increase the display cache budget.
+
+If a decoder's working memory grows to 128 MiB or more, the viewer releases the decoder after five seconds of inactivity. Your images stay open. The browser reclaims the memory on its own schedule, so total memory use may take longer to drop.

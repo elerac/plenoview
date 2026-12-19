@@ -15,6 +15,7 @@ Use the URL printed by Vite. The default routes are the [project page](http://12
 
 | Task | Start here |
 | --- | --- |
+| Start the viewer | [Entry point](../src/main.ts), [UI selection](../src/app/bootstrap.ts), [shared runtime](../src/app/start-viewer.ts) |
 | Open files and manage sessions | [Session controller](../src/controllers/session-controller.ts), [load queue](../src/services/load-queue.ts), [platform adapters](../src/platform/) |
 | Decode OpenEXR | [Loader](../src/exr.ts), [TinyEXR runtime](../src/exr-runtime.ts), [display windows](../src/exr-window.ts), [WASM adapter](../wasm/) |
 | Recognize channels and compute pixel values | [Channel recognition](../src/channel-recognition.ts), [display evaluators](../src/display/), [analysis](../src/analysis/) |
@@ -46,9 +47,13 @@ Playwright builds an instrumented site and serves it on port 4173. To reuse a bu
 
 For rendering changes, see the [GPU checks](../tests/browser/README.md), [shader measurements](shader-compilation-performance.md) and [polarized path tracing tests](polarized-path-tracing.md#validation).
 
-## Measure image processing
+## Measure startup and image processing
 
-Run `npm run bench` to measure cropped EXR decoding, auto exposure on uniform and varied pixels, spectral image statistics, and PNG encoding. The [benchmark inputs](../tests/image-processing.bench.ts) are deterministic. The EXR case changes the display window in memory and leaves the sample file untouched.
+Run `npm run bench:bundle` to compare startup JavaScript sizes for the full and embedded viewers. The [bundle check](../scripts/benchmark-bundle.mjs) builds the web app in memory, counts each shared file once per viewer, and reports raw bytes alongside the sum of the individual gzip sizes. It fails if either startup bundle includes the other interface, export tools, panorama shaders, or inline workers. Totals exclude HTML, styles, WebAssembly, and resources fetched after opening an image.
+
+Review the list of entry points in the bundle check whenever you change [the startup imports](../src/app/bootstrap.ts). To verify the totals in a browser, disable the cache and filter the network log to JavaScript. Open `/app/` and `/app/?ui=embed` separately, leaving both viewers empty with the default theme.
+
+Run `npm run bench` to measure cropped EXR decoding, auto exposure, RGB and spectral image statistics, and PNG encoding. The [benchmark inputs](../tests/image-processing.bench.ts) are deterministic. The EXR case changes the display window in memory and leaves the sample file untouched.
 
 For a comparison, keep the benchmark file and Node version the same across both runs. Close other CPU-intensive applications and compare each case with its own baseline. The timings exclude the UI, worker transfers, and GPU rendering.
 
