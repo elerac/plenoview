@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { serializeDisplaySelectionKey } from '../src/display-model';
-import { ThumbnailService } from '../src/services/thumbnail-service';
+import { ThumbnailService, type ThumbnailWindowLike } from '../src/services/thumbnail-service';
 import { DecodedExrImage, OpenedImageSession, ViewerSessionState } from '../src/types';
 import { buildViewerStateForLayer, createInitialState } from '../src/viewer-store';
 import { createChannelMonoSelection, createLayerFromChannels } from './helpers/state-fixtures';
@@ -35,6 +35,40 @@ function createSession(id = 'session-1'): OpenedImageSession {
 }
 
 describe('thumbnail service', () => {
+  it('uses one idle slot and the final snapshot for a burst of changes to one image', async () => {
+    const session = createSession();
+    const onThumbnailReady = vi.fn();
+    const requestIdleCallback = vi.fn<NonNullable<ThumbnailWindowLike['requestIdleCallback']>>((callback) => {
+      queueMicrotask(() => callback({ didTimeout: false, timeRemaining: () => 16 }));
+      return 1;
+    });
+    const service = new ThumbnailService({
+      getSession: () => session,
+      onThumbnailReady,
+      windowLike: { setTimeout, requestIdleCallback },
+      createThumbnailDataUrl: ({ stateSnapshot, thumbnailOptions }) =>
+        `${stateSnapshot.exposureEv}:${thumbnailOptions.autoExposurePercentile}`
+    });
+
+    const state = { ...session.state };
+    const options = { autoExposurePercentile: 0 };
+    const pending = [];
+    for (let token = 1; token <= 50; token += 1) {
+      state.exposureEv = token / 10;
+      options.autoExposurePercentile = token;
+      pending.push(service.enqueue(session.id, state, token, options));
+    }
+    state.exposureEv = 0;
+    options.autoExposurePercentile = 0;
+    await Promise.all(pending);
+
+    expect(requestIdleCallback).toHaveBeenCalledTimes(1);
+    expect(onThumbnailReady).toHaveBeenCalledTimes(1);
+    expect(onThumbnailReady).toHaveBeenCalledWith({
+      sessionId: session.id, token: 50, thumbnailDataUrl: '5:50'
+    });
+  });
+
   it('suppresses stale thumbnail jobs when a newer token replaces them', async () => {
     const session = createSession();
     const updates: Array<{ sessionId: string; token: number; thumbnailDataUrl: string | null }> = [];

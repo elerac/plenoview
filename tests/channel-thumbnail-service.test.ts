@@ -63,6 +63,30 @@ function createImmediateThumbnailWindowLike(): ThumbnailWindowLike {
 }
 
 describe('channel thumbnail service', () => {
+  it('skips obsolete idle waits while preserving the order of the latest requests', async () => {
+    const session = createSession();
+    const windowLike = createImmediateThumbnailWindowLike();
+    const requestIdleCallback = vi.spyOn(windowLike, 'requestIdleCallback');
+    const updates: number[] = [];
+    const service = new ChannelThumbnailService({
+      getSession: () => session,
+      onThumbnailReady: ({ token }) => updates.push(token),
+      windowLike,
+      createThumbnailDataUrl: () => 'thumb'
+    });
+
+    await Promise.all([
+      service.enqueue(createJob(session, 'R', 1)),
+      service.enqueue(createJob(session, 'B', 2)),
+      service.enqueue(createJob(session, 'R', 3)),
+      service.enqueue(createJob(session, 'R', 4))
+    ]);
+
+    expect(requestIdleCallback).toHaveBeenCalledTimes(2);
+    expect(updates).toEqual([2, 4]);
+    expect(service.promoteRequest('request-R')).toBe(false);
+  });
+
   it('suppresses stale async jobs when a newer token replaces the same request key', async () => {
     const session = createSession();
     const updates: Array<{ requestKey: string; token: number; thumbnailDataUrl: string | null }> = [];
@@ -96,6 +120,8 @@ describe('channel thumbnail service', () => {
       stateSnapshot: firstState,
       selection: createChannelMonoSelection('R')
     });
+    // Wait until the first request is rendering rather than merely queued.
+    await flushMicrotasks();
     const second = service.enqueue({
       sessionId: session.id,
       requestKey: 'request-1',
