@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { colormaps } from './public/colormaps/manifest.json';
 
 const githubPagesBase = '/plenoview/';
 const rootDir = fileURLToPath(new URL('.', import.meta.url));
@@ -12,6 +13,7 @@ export default defineConfig(({ mode }) => {
   const desktopBuild = mode === 'desktop';
   const vscodeBuild = mode === 'vscode';
   const appOnlyBuild = desktopBuild || vscodeBuild;
+  const base = appOnlyBuild ? './' : process.env.GITHUB_PAGES === 'true' ? githubPagesBase : '/';
   const tauriDevHost = process.env.TAURI_DEV_HOST;
   const tauriPlatform = process.env.TAURI_ENV_PLATFORM;
   const crossOriginIsolated = Boolean(
@@ -34,9 +36,20 @@ export default defineConfig(({ mode }) => {
       };
 
   return {
-    base: appOnlyBuild
-      ? './'
-      : process.env.GITHUB_PAGES === 'true' ? githubPagesBase : '/',
+    base,
+    plugins: [{
+      name: 'preload-viewer-colormaps',
+      transformIndexHtml(_html, context) {
+        if (context.filename !== appHtml) return;
+        // Both requests normally wait for WebGL setup, then for each other.
+        // Keep the manifest authoritative when the first palette changes.
+        return ['manifest.json', colormaps[0].file].map(file => ({
+          tag: 'link',
+          attrs: { rel: 'preload', as: 'fetch', crossorigin: 'anonymous', href: `${base}colormaps/${file}` },
+          injectTo: 'head-prepend' as const
+        }));
+      }
+    }],
     publicDir: appOnlyBuild ? false : 'public',
     // Keep blob workers for packaged WebViews (VS Code only permits blob:).
     // Browsers can fetch and cache each worker on first use.

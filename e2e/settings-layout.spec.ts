@@ -510,6 +510,8 @@ async function gotoViewerAppWithDelayedColormapManifest(page: Page): Promise<() 
 
   await page.goto(process.env.PLAYWRIGHT_APP_PATH ?? '/app/', { waitUntil: 'domcontentloaded' });
   await manifestRequest;
+  // The preload request can start before the interface has mounted.
+  await page.locator('#viewer-container[data-viewer-background]').waitFor();
 
   return async () => {
     releaseManifest();
