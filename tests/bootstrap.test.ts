@@ -571,6 +571,7 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.doUnmock('../src/platform');
+  vi.doUnmock('../src/app/bootstrap/export-actions');
   document.body.innerHTML = '';
   Reflect.deleteProperty(navigator, 'clipboard');
   vi.resetModules();
@@ -1808,6 +1809,49 @@ describe('bootstrap app lifecycle', () => {
     ]);
     expect(createObjectURL).toHaveBeenCalledTimes(1);
 
+    app.dispose();
+  });
+
+  it.each(['switch', 'reload'])('cancels first copy on an image %s while export tools load', async (change) => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      disconnect(): void {}
+    });
+    const host = createMockHost();
+    mockViewerHost(host);
+    const { bootstrapApp } = await import('../src/app/bootstrap');
+    const app = await bootstrapApp();
+    const callbacks = mocks.getUiCallbacks() as { onCopyImageToClipboard: (scale: 1) => Promise<void> };
+    const first = { id: 'first', decoded: { width: 1, height: 1, layers: [] } };
+    Object.assign(mocks.coreState, { activeSessionId: first.id, sessions: [first] });
+    const copy = callbacks.onCopyImageToClipboard(1);
+    const next = change === 'switch'
+      ? { ...first, id: 'second' }
+      : { ...first, decoded: { ...first.decoded } };
+    Object.assign(mocks.coreState, { activeSessionId: next.id, sessions: [next] });
+
+    await expect(copy).rejects.toMatchObject({ name: 'AbortError' });
+    expect(mocks.rendererReadExportPixels).not.toHaveBeenCalled();
+    expect(host.copyPngBlob).not.toHaveBeenCalled();
+    app.dispose();
+  });
+
+  it('reports a failed export module download when copying from the context menu', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      disconnect(): void {}
+    });
+    vi.doMock('../src/app/bootstrap/export-actions', () => {
+      throw new Error('Chunk missing');
+    });
+    const { bootstrapApp } = await import('../src/app/bootstrap');
+    const app = await bootstrapApp();
+    const callbacks = mocks.getUiCallbacks() as { onCopyImageToClipboard: (scale: 1) => Promise<void> };
+    await expect(callbacks.onCopyImageToClipboard(1)).rejects.toThrow();
+    expect(mocks.coreDispatch).toHaveBeenCalledWith({
+      type: 'errorSet',
+      message: 'Could not load export tools. Reload the page to try again.'
+    });
     app.dispose();
   });
 

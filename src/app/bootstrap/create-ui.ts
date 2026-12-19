@@ -1,4 +1,5 @@
 import { createDefaultDisplayCacheBudgetPreference } from '../../display-cache';
+import { createAbortError } from '../../lifecycle';
 import { ViewerUi, type UiCallbacks } from '../../ui/viewer-ui';
 import { imageToScreen } from '../../interaction/image-geometry';
 import { getPanoramaProjectionDiameter } from '../../interaction/panorama-geometry';
@@ -29,6 +30,14 @@ interface InteractionInputBridge {
   setViewerKeyboardZoomInput(input: ViewerKeyboardZoomInput): void;
 }
 
+type ExportCallbacks = ReturnType<typeof import('./export-actions').createExportCallbacks>;
+
+function captureExportSource(core: ViewerAppCore) {
+  const session = selectActiveSession(core.getState());
+  // A slow module fetch must not keep a closed image's pixel buffers alive.
+  return session && { id: session.id, decoded: new WeakSet([session.decoded]) };
+}
+
 interface CreateViewerUiDependencies {
   core: ViewerAppCore;
   getSessionController: () => SessionController;
@@ -55,11 +64,27 @@ export function createViewerUi({
   isDisposed
 }: CreateViewerUiDependencies): ViewerUi {
   const exportDependencies = { core, getRenderCache, getRenderer, getDisplayController, exportSink: host, isDisposed };
-  let exportCallbacks: ReturnType<typeof import('./export-actions').createExportCallbacks> | undefined;
+  let exportCallbacks: ExportCallbacks | undefined;
   const getExports = async () => {
     if (exportCallbacks) return exportCallbacks;
     const { createExportCallbacks } = await import('./export-actions');
     return exportCallbacks ??= createExportCallbacks(exportDependencies);
+  };
+  const withActiveImage = async <T>(run: (actions: ExportCallbacks) => Promise<T>): Promise<T> => {
+    if (exportCallbacks) return run(exportCallbacks);
+    const source = captureExportSource(core);
+    const actions = await getExports().catch((error) => {
+      if (!isDisposed()) {
+        core.dispatch({ type: 'errorSet', message: 'Could not load export tools. Reload the page to try again.' });
+      }
+      throw error;
+    });
+    if (isDisposed()) throw createAbortError('Viewer application has been disposed.');
+    const current = selectActiveSession(core.getState());
+    if (current?.id !== source?.id || (current && !source?.decoded.has(current.decoded))) {
+      throw createAbortError('Active image changed before export finished.');
+    }
+    return run(actions);
   };
   const callbacks: UiCallbacks = {
     onOpenFileClick: () => {
@@ -96,9 +121,9 @@ export function createViewerUi({
         }
       });
     },
-    onExportImage: async (...args) => (await getExports()).onExportImage(...args),
-    onCopyImageToClipboard: async (...args) => (await getExports()).onCopyImageToClipboard(...args),
-    onExportScreenshotRegions: async (...args) => (await getExports()).onExportScreenshotRegions(...args),
+    onExportImage: (...args) => withActiveImage((actions) => actions.onExportImage(...args)),
+    onCopyImageToClipboard: (...args) => withActiveImage((actions) => actions.onCopyImageToClipboard(...args)),
+    onExportScreenshotRegions: (...args) => withActiveImage((actions) => actions.onExportScreenshotRegions(...args)),
     onResolveExportImagePreview: async (...args) => (await getExports()).onResolveExportImagePreview(...args),
     onExportImageBatch: async (...args) => (await getExports()).onExportImageBatch(...args),
     onResolveExportImageBatchPreview: async (...args) => (await getExports()).onResolveExportImageBatchPreview(...args),
