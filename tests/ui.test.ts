@@ -90,6 +90,37 @@ afterEach(() => {
   resizeObserverRegistrations.length = 0;
 });
 
+describe('first export dialog request', () => {
+  it.each(['open', 'escape', 'switch', 'dispose'])('handles %s while the dialog code loads', async (action) => {
+    vi.resetModules();
+    const { ViewerUi: ColdViewerUi } = await import('../src/ui/viewer-ui');
+    installUiFixture();
+    const ui = new ColdViewerUi(createUiCallbacks());
+    try {
+      ui.setOpenedImageOptions([{ id: 'first', label: 'first.exr' }], 'first');
+      ui.setExportTarget({ filename: 'first.png' });
+      document.getElementById('export-image-button')!.click();
+      const backdrop = document.getElementById('export-dialog-backdrop')!;
+      expect(backdrop.classList.contains('hidden')).toBe(true);
+      if (action === 'escape') {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      } else if (action === 'switch') {
+        ui.setOpenedImageOptions([{ id: 'second', label: 'second.exr' }], 'second');
+        ui.setExportTarget({ filename: 'second.png' });
+      } else if (action === 'dispose') {
+        ui.dispose();
+      }
+      await vi.dynamicImportSettled();
+      expect(backdrop.classList.contains('hidden')).toBe(action !== 'open');
+      if (action === 'open') {
+        expect((document.getElementById('export-filename-input') as HTMLInputElement).value).toBe('first.png');
+      }
+    } finally {
+      ui.dispose();
+    }
+  });
+});
+
 describe('progressive loading overlay disclosure', () => {
   function createDisclosure(): {
     disclosure: ProgressiveLoadingOverlayDisclosure;
@@ -8735,7 +8766,7 @@ describe('ui disposal', () => {
     expect(phases).toEqual(['hidden']);
   });
 
-  it('removes listeners and disconnects observers on dispose', () => {
+  it.each([false, true])('removes listeners and disconnects observers on dispose (spectral plot=%s)', async (spectral) => {
     const html = readFileSync(resolve(process.cwd(), 'app/index.html'), 'utf8');
     const bodyMarkup = html.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
     document.body.innerHTML = bodyMarkup;
@@ -8753,6 +8784,12 @@ describe('ui disposal', () => {
     const onFilesDropped = vi.fn();
     const onReorderOpenedImage = vi.fn();
     const ui = new ViewerUi(createUiCallbacks({ onOpenFileClick, onFilesDropped, onReorderOpenedImage }));
+    if (spectral) {
+      ui.setSpectralReadout({
+        visible: true, mode: 'Hover', pixel: null, imageSize: null, channels: [], points: [], yAxis: null
+      });
+      await vi.dynamicImportSettled();
+    }
     ui.setOpenedImageOptions([
       { id: 'session-1', label: 'first.exr' },
       { id: 'session-2', label: 'second.exr' }
@@ -8773,7 +8810,7 @@ describe('ui disposal', () => {
     expect(onOpenFileClick).not.toHaveBeenCalled();
     expect(onFilesDropped).not.toHaveBeenCalled();
     expect(onReorderOpenedImage).not.toHaveBeenCalled();
-    expect(disconnectSpy).toHaveBeenCalledTimes(3);
+    expect(disconnectSpy).toHaveBeenCalledTimes(spectral ? 3 : 2);
   });
 });
 
