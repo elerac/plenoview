@@ -1,5 +1,4 @@
 import { loadExr } from './exr';
-import { createPlanarChannelStorageFromInterleaved } from './channel-storage';
 import { collectDecodedImageTransferables } from './decode-transferables';
 import { configureExrRuntime } from './exr-runtime';
 import {
@@ -10,7 +9,7 @@ import {
 } from './exr-decode-context';
 import type { DecodedExrImage } from './types';
 
-interface DecodeWorkerRequest {
+export interface DecodeWorkerRequest {
   id: number;
   bytes: Uint8Array;
   filename: string | null;
@@ -21,7 +20,7 @@ interface DecodeWorkerRequest {
   threadCount: number;
 }
 
-type DecodeWorkerResponse =
+export type DecodeWorkerResponse =
   | {
       id: number;
       ok: true;
@@ -30,7 +29,7 @@ type DecodeWorkerResponse =
   | {
       id: number;
       ok: false;
-      error: DecodeErrorPayload;
+      error: DecodeErrorPayload | string;
     };
 
 type DecodeWorkerScope = {
@@ -52,7 +51,7 @@ async function decodeAndReply(request: DecodeWorkerRequest): Promise<void> {
       threadedModuleUrl: request.threadedModuleUrl,
       threadCount: request.threadCount
     });
-    const image = convertDecodedImageToPlanar(await loadExr(request.bytes));
+    const image = await loadExr(request.bytes);
     worker.postMessage(
       {
         id: request.id,
@@ -69,29 +68,4 @@ async function decodeAndReply(request: DecodeWorkerRequest): Promise<void> {
       error: createDecodeErrorPayload(error, context)
     } satisfies DecodeWorkerResponse);
   }
-}
-
-function convertDecodedImageToPlanar(image: DecodedExrImage): DecodedExrImage {
-  return {
-    ...image,
-    layers: image.layers.map((layer) => {
-      if (layer.channelStorage.kind !== 'interleaved-f32') {
-        return layer;
-      }
-
-      const { storage, finiteRangeByChannel } = createPlanarChannelStorageFromInterleaved(
-        layer.channelStorage.pixels,
-        layer.channelNames
-      );
-
-      return {
-        ...layer,
-        channelStorage: storage,
-        analysis: {
-          ...layer.analysis,
-          finiteRangeByChannel
-        }
-      };
-    })
-  };
 }

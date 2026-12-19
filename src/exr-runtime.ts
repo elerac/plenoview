@@ -2,6 +2,8 @@ import createTinyExrWasm, {
   type TinyExrWasmModule
 } from './vendor/tinyexr_wasm.js';
 import type { FiniteValueRange } from './channel-storage';
+import { resolveExrWindow } from './exr-window';
+import type { ExrMetadataEntry } from './types';
 import { recoverExrScanlineOffsets } from './exr-offset-recovery';
 
 const MAX_EXR_INPUT_BYTES = 0x7fff_ffff;
@@ -66,7 +68,8 @@ export function resolveThreadedExrRuntimeModuleUrl(
   return new URL(assetUrl, baseUrl).href;
 }
 
-export async function decodeRawExr(bytes: Uint8Array): Promise<RawDecodedExr> {
+/** Supply header metadata to copy pixels directly into display-window coordinates. */
+export async function decodeRawExr(bytes: Uint8Array, metadata?: ExrMetadataEntry[][]): Promise<RawDecodedExr> {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_EXR_INPUT_BYTES) {
     throw new Error(`TinyEXR input size is invalid: ${bytes.byteLength} bytes.`);
   }
@@ -114,7 +117,7 @@ export async function decodeRawExr(bytes: Uint8Array): Promise<RawDecodedExr> {
   }
 
   try {
-    return copyDecodedImage(module, imagePointer);
+    return copyDecodedImage(module, imagePointer, metadata);
   } finally {
     module._pexr_free(imagePointer);
   }
@@ -186,7 +189,11 @@ async function initializeNodeWasm(wasmUrl: string): Promise<TinyExrWasmModule> {
   });
 }
 
-function copyDecodedImage(module: TinyExrWasmModule, imagePointer: number): RawDecodedExr {
+function copyDecodedImage(
+  module: TinyExrWasmModule,
+  imagePointer: number,
+  metadata?: ExrMetadataEntry[][]
+): RawDecodedExr {
   const width = module._pexr_width(imagePointer);
   const height = module._pexr_height(imagePointer);
   const partCount = module._pexr_num_parts(imagePointer);
@@ -198,7 +205,8 @@ function copyDecodedImage(module: TinyExrWasmModule, imagePointer: number): RawD
 
   const layers: RawDecodedExrLayer[] = [];
   for (let partIndex = 0; partIndex < partCount; partIndex += 1) {
-    layers.push(copyDecodedLayer(module, imagePointer, partIndex));
+    const header = metadata ? metadata[partIndex] ?? [] : undefined;
+    layers.push(copyDecodedLayer(module, imagePointer, partIndex, width, height, header));
   }
 
   return { width, height, layers };
@@ -207,7 +215,10 @@ function copyDecodedImage(module: TinyExrWasmModule, imagePointer: number): RawD
 function copyDecodedLayer(
   module: TinyExrWasmModule,
   imagePointer: number,
-  partIndex: number
+  partIndex: number,
+  displayWidth: number,
+  displayHeight: number,
+  metadata?: ExrMetadataEntry[]
 ): RawDecodedExrLayer {
   const width = module._pexr_part_width(imagePointer, partIndex);
   const height = module._pexr_part_height(imagePointer, partIndex);
@@ -219,6 +230,7 @@ function copyDecodedLayer(
     );
   }
 
+  const copyWindow = metadata && resolveExrWindow(metadata, partIndex, width, height, displayWidth, displayHeight);
   const rawName = readWasmString(module, module._pexr_part_name(imagePointer, partIndex));
   const channelNames: string[] = [];
   const pixelsByChannel: Record<string, Float32Array> = {};
@@ -247,8 +259,7 @@ function copyDecodedLayer(
     }
 
     channelNames.push(channelName);
-    pixelsByChannel[channelName] = module.HEAPF32.slice(start, end);
-    finiteRangeByChannel[channelName] = module._pexr_channel_finite_count(
+    const range = module._pexr_channel_finite_count(
       imagePointer,
       partIndex,
       channelIndex
@@ -258,12 +269,22 @@ function copyDecodedLayer(
           max: module._pexr_channel_finite_max(imagePointer, partIndex, channelIndex)
         }
       : null;
+
+    if (copyWindow) {
+      // The WASM view is valid only until _pexr_free. Keep only the final buffer.
+      const channel = copyWindow(module.HEAPF32.subarray(start, end), range);
+      pixelsByChannel[channelName] = channel.pixels;
+      finiteRangeByChannel[channelName] = channel.range;
+    } else {
+      pixelsByChannel[channelName] = module.HEAPF32.slice(start, end);
+      finiteRangeByChannel[channelName] = range;
+    }
   }
 
   return {
     name: rawName || null,
-    width,
-    height,
+    width: copyWindow ? displayWidth : width,
+    height: copyWindow ? displayHeight : height,
     channelNames,
     pixelsByChannel,
     finiteRangeByChannel

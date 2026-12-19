@@ -41,10 +41,6 @@ export class GlImageRenderer implements Disposable {
   private readonly state: GlImageRendererState;
   private panes: ViewerPaneRenderInfo[] = [];
 
-  private get layerTexturesBySession() {
-    return this.state.layerTexturesBySession;
-  }
-
   constructor(
     glCanvas: HTMLCanvasElement,
     resolveDepthPointBudget: DepthPointBudgetResolver = createAdaptiveDepthPointBudgetResolver()

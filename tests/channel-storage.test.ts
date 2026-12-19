@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  __debugGetMaterializedChannel,
+  getChannelDenseArray,
   __debugGetMaterializedChannelCount,
   discardMaterializedChannel,
   getFiniteChannelRange,
@@ -76,15 +76,15 @@ describe('channel storage', () => {
 
     expect(__debugGetMaterializedChannelCount(layer)).toBe(0);
 
-    const greenA = __debugGetMaterializedChannel(layer, 'G');
+    const greenA = getChannelDenseArray(layer, 'G');
     expect(Array.from(greenA ?? [])).toEqual([10, 20]);
     expect(__debugGetMaterializedChannelCount(layer)).toBe(1);
 
-    const greenB = __debugGetMaterializedChannel(layer, 'G');
+    const greenB = getChannelDenseArray(layer, 'G');
     expect(greenB).toBe(greenA);
     expect(__debugGetMaterializedChannelCount(layer)).toBe(1);
 
-    expect(__debugGetMaterializedChannel(layer, 'A')).toBeNull();
+    expect(getChannelDenseArray(layer, 'A')).toBeNull();
     expect(__debugGetMaterializedChannelCount(layer)).toBe(1);
   });
 
@@ -95,8 +95,8 @@ describe('channel storage', () => {
       B: [100, 200]
     });
 
-    const red = __debugGetMaterializedChannel(layer, 'R');
-    const green = __debugGetMaterializedChannel(layer, 'G');
+    const red = getChannelDenseArray(layer, 'R');
+    const green = getChannelDenseArray(layer, 'G');
     expect(red).not.toBeNull();
     expect(green).not.toBeNull();
     expect(__debugGetMaterializedChannelCount(layer)).toBe(2);
@@ -104,7 +104,7 @@ describe('channel storage', () => {
     discardMaterializedChannel(layer, 'R');
 
     expect(__debugGetMaterializedChannelCount(layer)).toBe(1);
-    const reloadedRed = __debugGetMaterializedChannel(layer, 'R');
+    const reloadedRed = getChannelDenseArray(layer, 'R');
     expect(reloadedRed).not.toBe(red);
     expect(Array.from(reloadedRed ?? [])).toEqual([1, 2]);
     expect(__debugGetMaterializedChannelCount(layer)).toBe(2);
@@ -118,7 +118,7 @@ describe('channel storage', () => {
     expect(getFiniteChannelRange(layer, 'Z')).toEqual({ min: -2, max: 4 });
     expect(__debugGetMaterializedChannelCount(layer)).toBe(0);
 
-    const dense = __debugGetMaterializedChannel(layer, 'Z');
+    const dense = getChannelDenseArray(layer, 'Z');
     expect(Array.from(dense ?? [])).toEqual([Number.NEGATIVE_INFINITY, -2, 4, Number.NaN]);
     expect(getFiniteChannelRange(layer, 'Z')).toEqual({ min: -2, max: 4 });
     expect(__debugGetMaterializedChannelCount(layer)).toBe(1);

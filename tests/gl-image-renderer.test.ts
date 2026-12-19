@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __debugGetMaterializedChannel, __debugGetMaterializedChannelCount } from '../src/channel-storage';
+import { getChannelDenseArray, __debugGetMaterializedChannelCount } from '../src/channel-storage';
 import {
   buildDisplaySourceBinding,
   createEmptyDisplaySourceBinding,
@@ -433,13 +433,13 @@ describe('gl image renderer', () => {
     ]);
     expect(__debugGetMaterializedChannelCount(layer)).toBe(3);
     expect(gl.texImage2D.mock.calls[3]?.[8]).toBe(
-      __debugGetMaterializedChannel(layer, 'R')
+      getChannelDenseArray(layer, 'R')
     );
     expect(gl.texImage2D.mock.calls[4]?.[8]).toBe(
-      __debugGetMaterializedChannel(layer, 'G')
+      getChannelDenseArray(layer, 'G')
     );
     expect(gl.texImage2D.mock.calls[5]?.[8]).toBe(
-      __debugGetMaterializedChannel(layer, 'B')
+      getChannelDenseArray(layer, 'B')
     );
   });
 
@@ -740,7 +740,7 @@ describe('gl image renderer', () => {
     renderer.discardChannelSourceTexture('session-1', 0, 'G');
 
     expect(gl.deleteTexture).toHaveBeenCalledTimes(2);
-    expect(getLayerTexturesBySession(renderer).has('session-1')).toBe(false);
+    expect(getRendererState(renderer).layerTexturesBySession.has('session-1')).toBe(false);
     expect(__debugGetMaterializedChannelCount(layer)).toBe(0);
   });
 
@@ -2068,32 +2068,18 @@ function getRendererState(renderer: GlImageRenderer): GlImageRendererState {
   return (renderer as unknown as { state: GlImageRendererState }).state;
 }
 
-function getLayerTexturesBySession(renderer: GlImageRenderer): Map<string, Map<number, unknown>> {
-  return (renderer as unknown as { layerTexturesBySession: Map<string, Map<number, unknown>> }).layerTexturesBySession;
-}
-
 function getLayerTextureChannels(renderer: GlImageRenderer, sessionId: string, layerIndex: number): string[] {
-  const layerTextures = getLayerTexturesBySession(renderer).get(sessionId)?.get(layerIndex) as {
-    textureByChannel: Map<string, unknown>;
-  } | undefined;
+  const layerTextures = getRendererState(renderer).layerTexturesBySession.get(sessionId)?.get(layerIndex);
   return [...(layerTextures?.textureByChannel.keys() ?? [])];
 }
 
 function readRootPathTracingSampleCount(renderer: GlImageRenderer): number | undefined {
-  const state = (renderer as unknown as {
-    state: {
-      pathTracingSurfaces: Map<string, { sampleCount: number }>;
-    };
-  }).state;
+  const state = getRendererState(renderer);
   return state.pathTracingSurfaces.get('root')?.sampleCount;
 }
 
 function setRootPathTracingSampleCount(renderer: GlImageRenderer, sampleCount: number): void {
-  const state = (renderer as unknown as {
-    state: {
-      pathTracingSurfaces: Map<string, { sampleCount: number }>;
-    };
-  }).state;
+  const state = getRendererState(renderer);
   const surface = state.pathTracingSurfaces.get('root');
   if (!surface) {
     throw new Error('Expected root path-tracing surface.');

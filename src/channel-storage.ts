@@ -63,54 +63,6 @@ export function createPlanarChannelStorage(
   };
 }
 
-export function createPlanarChannelStorageFromInterleaved(
-  pixels: Float32Array,
-  channelNames: string[]
-): {
-  storage: PlanarChannelStorage;
-  finiteRangeByChannel: Record<string, FiniteValueRange | null>;
-} {
-  const pixelCount = channelNames.length > 0 ? Math.floor(pixels.length / channelNames.length) : 0;
-  const pixelsByChannel: Record<string, Float32Array> = {};
-  const finiteRangeByChannel: Record<string, FiniteValueRange | null> = {};
-
-  for (let channelIndex = 0; channelIndex < channelNames.length; channelIndex += 1) {
-    const channelName = channelNames[channelIndex];
-    if (!channelName) {
-      continue;
-    }
-
-    const dense = new Float32Array(pixelCount);
-    let min = Number.POSITIVE_INFINITY;
-    let max = Number.NEGATIVE_INFINITY;
-    let finiteCount = 0;
-
-    for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-      const value = pixels[pixelIndex * channelNames.length + channelIndex] ?? 0;
-      dense[pixelIndex] = value;
-      if (!Number.isFinite(value)) {
-        continue;
-      }
-
-      finiteCount += 1;
-      if (value < min) {
-        min = value;
-      }
-      if (value > max) {
-        max = value;
-      }
-    }
-
-    pixelsByChannel[channelName] = dense;
-    finiteRangeByChannel[channelName] = finiteCount > 0 ? { min, max } : null;
-  }
-
-  return {
-    storage: createPlanarChannelStorage(pixelsByChannel, channelNames),
-    finiteRangeByChannel
-  };
-}
-
 function buildChannelIndexByName(channelNames: string[]): Record<string, number> {
   const channelIndexByName: Record<string, number> = {};
   for (let channelIndex = 0; channelIndex < channelNames.length; channelIndex += 1) {
@@ -186,79 +138,54 @@ export function getChannelDenseArray(
     return layer.channelStorage.pixelsByChannel[channelName] ?? null;
   }
 
-  return materializeChannel(layer, channelName)?.pixels ?? null;
+  const storage = layer.channelStorage;
+  let channels = materializedChannels.get(storage);
+  const cached = channels?.get(channelName);
+  if (cached) {
+    return cached.pixels;
+  }
+
+  const view = getChannelReadView(layer, channelName);
+  if (!view) {
+    return null;
+  }
+  const pixels = new Float32Array(Math.floor(view.pixels.length / view.stride));
+  const finiteRange = scanChannel(view, pixels);
+  if (!channels) {
+    channels = new Map();
+    materializedChannels.set(storage, channels);
+  }
+  channels.set(channelName, { pixels, finiteRange });
+  return pixels;
 }
 
 export function getFiniteChannelRange(
   layer: ChannelStorageBackedLayer,
   channelName: string
 ): FiniteValueRange | null {
-  if (layer.channelStorage.kind === 'planar-f32') {
-    return computeFiniteValueRange(layer.channelStorage.pixelsByChannel[channelName] ?? null);
+  if (layer.channelStorage.kind === 'interleaved-f32') {
+    const cached = materializedChannels.get(layer.channelStorage)?.get(channelName);
+    if (cached) {
+      return cached.finiteRange;
+    }
   }
-
-  const materialized = materializedChannels.get(layer.channelStorage)?.get(channelName);
-  if (materialized) {
-    return materialized.finiteRange;
-  }
-
   const view = getChannelReadView(layer, channelName);
-  if (!view) {
-    return null;
-  }
-
-  return computeFiniteValueRangeFromView(view, getChannelStoragePixelCount(layer.channelStorage));
+  return view ? scanChannel(view) : null;
 }
 
-export function getChannelStoragePixelCount(storage: ChannelStorage): number {
-  if (storage.channelCount <= 0) {
-    return 0;
+// Collect extrema during an interleaved upload, or scan without allocating a dense copy.
+function scanChannel({ pixels, offset, stride }: ChannelReadView, output?: Float32Array): FiniteValueRange | null {
+  let min = Infinity;
+  let max = -Infinity;
+  const count = Math.floor(pixels.length / stride);
+  for (let i = 0; i < count; i += 1) {
+    const value = pixels[offset + i * stride];
+    if (output) output[i] = value;
+    if (!Number.isFinite(value)) continue;
+    if (value < min) min = value;
+    if (value > max) max = value;
   }
-
-  if (storage.kind === 'planar-f32') {
-    for (const pixels of Object.values(storage.pixelsByChannel)) {
-      return pixels.length;
-    }
-    return 0;
-  }
-
-  return Math.floor(storage.pixels.length / storage.channelCount);
-}
-
-export function copyChannelToDenseArray(
-  layer: ChannelStorageBackedLayer,
-  channelName: string,
-  output?: Float32Array
-): Float32Array | null {
-  if (layer.channelStorage.kind === 'planar-f32') {
-    const dense = layer.channelStorage.pixelsByChannel[channelName];
-    if (!dense) {
-      return null;
-    }
-
-    if (!output || output.length !== dense.length) {
-      return dense;
-    }
-
-    output.set(dense);
-    return output;
-  }
-
-  const view = getChannelReadView(layer, channelName);
-  if (!view) {
-    return null;
-  }
-
-  const pixelCount = getChannelStoragePixelCount(layer.channelStorage);
-  const dense = output && output.length === pixelCount
-    ? output
-    : new Float32Array(pixelCount);
-
-  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    dense[pixelIndex] = readChannelValue(view, pixelIndex);
-  }
-
-  return dense;
+  return min <= max ? { min, max } : null;
 }
 
 export function discardMaterializedChannel(
@@ -278,126 +205,6 @@ export function discardMaterializedChannel(
   if (storageChannels.size === 0) {
     materializedChannels.delete(layer.channelStorage);
   }
-}
-
-function materializeChannel(
-  layer: ChannelStorageBackedLayer,
-  channelName: string
-): MaterializedChannelEntry | null {
-  const storage = layer.channelStorage;
-  if (storage.kind !== 'interleaved-f32') {
-    const pixels = storage.pixelsByChannel[channelName] ?? null;
-    return pixels
-      ? {
-          pixels,
-          finiteRange: computeFiniteValueRange(pixels)
-        }
-      : null;
-  }
-
-  let storageChannels = materializedChannels.get(storage);
-  if (!storageChannels) {
-    storageChannels = new Map<string, MaterializedChannelEntry>();
-    materializedChannels.set(storage, storageChannels);
-  }
-
-  const cached = storageChannels.get(channelName);
-  if (cached) {
-    return cached;
-  }
-
-  const view = getChannelReadView(layer, channelName);
-  if (!view) {
-    return null;
-  }
-
-  const pixelCount = getChannelStoragePixelCount(storage);
-  const values = new Float32Array(pixelCount);
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  let finiteCount = 0;
-  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    const value = readChannelValue(view, pixelIndex);
-    values[pixelIndex] = value;
-    if (!Number.isFinite(value)) {
-      continue;
-    }
-
-    finiteCount += 1;
-    if (value < min) {
-      min = value;
-    }
-    if (value > max) {
-      max = value;
-    }
-  }
-
-  const entry: MaterializedChannelEntry = {
-    pixels: values,
-    finiteRange: finiteCount > 0 ? { min, max } : null
-  };
-  storageChannels.set(channelName, entry);
-  return entry;
-}
-
-function computeFiniteValueRange(pixels: Float32Array | null): FiniteValueRange | null {
-  if (!pixels) {
-    return null;
-  }
-
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  let finiteCount = 0;
-
-  for (let index = 0; index < pixels.length; index += 1) {
-    const value = pixels[index] ?? 0;
-    if (!Number.isFinite(value)) {
-      continue;
-    }
-
-    finiteCount += 1;
-    if (value < min) {
-      min = value;
-    }
-    if (value > max) {
-      max = value;
-    }
-  }
-
-  return finiteCount > 0 ? { min, max } : null;
-}
-
-function computeFiniteValueRangeFromView(
-  view: ChannelReadView,
-  pixelCount: number
-): FiniteValueRange | null {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  let finiteCount = 0;
-
-  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
-    const value = readChannelValue(view, pixelIndex);
-    if (!Number.isFinite(value)) {
-      continue;
-    }
-
-    finiteCount += 1;
-    if (value < min) {
-      min = value;
-    }
-    if (value > max) {
-      max = value;
-    }
-  }
-
-  return finiteCount > 0 ? { min, max } : null;
-}
-
-export function __debugGetMaterializedChannel(
-  layer: ChannelStorageBackedLayer,
-  channelName: string
-): Float32Array | null {
-  return materializeChannel(layer, channelName)?.pixels ?? null;
 }
 
 export function __debugGetMaterializedChannelCount(layer: ChannelStorageBackedLayer): number {

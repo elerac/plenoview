@@ -3,7 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { getChannelReadView, readChannelValue } from '../src/channel-storage';
-import { loadExr, readLayerInterleavedPixels } from '../src/exr';
+import { readExrHeaders } from '../src/exr-metadata';
+import { loadExr } from '../src/exr';
 import {
   CompressionMethod,
   ExrEncoder,
@@ -98,37 +99,60 @@ describe('exr decode', () => {
       : [])).toEqual([7, 8]);
   });
 
-  it('pads cropped data-window channels into the full display window', () => {
-    const calls: string[][] = [];
-    const reader = {
-      getLayerPixels: (_layerIndex: number, channelNames: string[]) => {
-        calls.push(channelNames);
-        if (channelNames.length !== 1) {
-          return undefined;
-        }
+  it('pads planar channels and includes the zero border in their ranges', async () => {
+    const layer = await loadWindow([-1, -1, 2, 2]);
+    const red = getChannelReadView(layer, 'R')!;
+    const green = getChannelReadView(layer, 'G')!;
+    expect(Array.from(red.pixels)).toEqual([
+      0, 0, 0, 0,
+      0, 1, 2, 0,
+      0, 3, 4, 0,
+      0, 0, 0, 0
+    ]);
+    expect(readChannelValue(green, 10)).toBe(-40);
+    expect(layer.analysis.finiteRangeByChannel).toEqual({
+      R: { min: 0, max: 4 },
+      G: { min: -40, max: 0 },
+      Z: { min: 0, max: 0 }
+    });
+  });
 
-        return channelNames[0] === 'R'
-          ? new Float32Array([1, 2, 3, 4])
-          : new Float32Array([10, 20, 30, 40]);
-      }
-    };
+  it('excludes clipped extrema and non-finite samples from the displayed range', async () => {
+    const layer = await loadWindow([1, 0, 1, 1]);
+    expect(Array.from(getChannelReadView(layer, 'R')!.pixels)).toEqual([2, 4]);
+    expect(layer.analysis.finiteRangeByChannel).toEqual({
+      R: { min: 2, max: 4 },
+      G: { min: -40, max: -20 },
+      Z: null
+    });
+  });
 
-    const interleaved = readLayerInterleavedPixels(
-      reader,
-      0,
-      ['R', 'G'],
-      4,
-      4,
-      [
-        { key: 'dataWindow', label: 'dataWindow', value: '[1,1]-[2,2]' },
-        { key: 'displayWindow', label: 'displayWin', value: '[0,0]-[3,3]' }
-      ]
-    );
+  it('clips a shifted window even when its dimensions match the data', async () => {
+    const layer = await loadWindow([1, -1, 2, 0]);
+    expect(Array.from(getChannelReadView(layer, 'R')!.pixels)).toEqual([0, 0, 2, 0]);
+    expect(layer.analysis.finiteRangeByChannel.R).toEqual({ min: 0, max: 2 });
+  });
 
-    expect(calls).toEqual([['R'], ['G']]);
-    expect(interleaved).toHaveLength(4 * 4 * 2);
-    expect(Array.from(interleaved.slice(0, 2))).toEqual([0, 0]);
-    expect(Array.from(interleaved.slice((1 * 4 + 1) * 2, (1 * 4 + 3) * 2))).toEqual([1, 10, 2, 20]);
-    expect(Array.from(interleaved.slice((2 * 4 + 1) * 2, (2 * 4 + 3) * 2))).toEqual([3, 30, 4, 40]);
+  it('returns only zero padding for disjoint windows', async () => {
+    const layer = await loadWindow([-4, 0, -3, 1]);
+    expect(Array.from(getChannelReadView(layer, 'R')!.pixels)).toEqual([0, 0, 0, 0]);
+    expect(layer.analysis.finiteRangeByChannel.R).toEqual({ min: 0, max: 0 });
   });
 });
+
+async function loadWindow(bounds: [number, number, number, number]) {
+  const encoder = new ExrEncoder(2, 2);
+  encoder.addLayer(
+    null,
+    ['R', 'G', 'Z'],
+    new Float32Array([1, -10, NaN, 2, -20, Infinity, 3, -30, NaN, 4, -40, -Infinity]),
+    SamplePrecision.F32,
+    CompressionMethod.None
+  );
+  const bytes = encoder.encode();
+  const { headers } = readExrHeaders(bytes);
+  const box = headers[0].attributes.find((attribute) => attribute.name === 'displayWindow')!.value;
+  const view = new DataView(box.buffer, box.byteOffset, box.byteLength);
+  bounds.forEach((value, index) => view.setInt32(index * 4, value, true));
+  return (await loadExr(bytes)).layers[0];
+}

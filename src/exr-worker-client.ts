@@ -1,3 +1,4 @@
+import type { DecodeWorkerRequest, DecodeWorkerResponse } from './exr-worker';
 import { loadExr } from './exr';
 import {
   configureExrRuntime,
@@ -39,29 +40,6 @@ import {
   normalizeImageLoadWorkers
 } from './image-load-workers';
 import type { DecodedExrImage } from './types';
-
-interface DecodeWorkerRequest {
-  id: number;
-  bytes: Uint8Array;
-  filename: string | null;
-  context: DecodeErrorContext;
-  wasmUrl: string;
-  threadedWasmUrl: string;
-  threadedModuleUrl: string;
-  threadCount: number;
-}
-
-type DecodeWorkerResponse =
-  | {
-      id: number;
-      ok: true;
-      image: DecodedExrImage;
-    }
-  | {
-      id: number;
-      ok: false;
-      error: DecodeErrorPayload | string;
-    };
 
 type DecodeWorkerErrorPayload = Extract<DecodeWorkerResponse, { ok: false }>['error'];
 
@@ -118,10 +96,6 @@ configureExrRuntime({
 export function setDecodeMemoryReservationManager(manager: DecodeMemoryReservationManager): void {
   decodeMemoryReservationManager = manager;
   pumpDecodeQueue();
-}
-
-export function getDecodeMemoryReservationManager(): DecodeMemoryReservationManager {
-  return decodeMemoryReservationManager;
 }
 
 export function retryDecodeMemoryAdmission(): void {
