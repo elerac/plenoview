@@ -18,12 +18,6 @@ const FALLBACK_VIEWER_BACKGROUND_COLOR = [0, 0, 0] as const;
 
 export type ViewerBackgroundId = (typeof VIEWER_BACKGROUNDS)[number]['id'];
 
-export interface ViewerBackgroundDefinition {
-  id: ViewerBackgroundId;
-  label: string;
-  color: readonly [number, number, number] | null;
-}
-
 export function isViewerBackgroundId(value: string | null): value is ViewerBackgroundId {
   return VIEWER_BACKGROUNDS.some((background) => background.id === value);
 }

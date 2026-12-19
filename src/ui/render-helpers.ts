@@ -235,35 +235,6 @@ export function handleImageBrowserListKeyDown(
   activate(nextRow);
 }
 
-export function getImageBrowserRowValueAtClientY(
-  list: HTMLElement,
-  clientY: number,
-  datasetKey: string
-): string | null {
-  const rows = getImageBrowserRows(list);
-  if (rows.length === 0) {
-    return null;
-  }
-
-  const listRect = list.getBoundingClientRect();
-  if (clientY < listRect.top || clientY > listRect.bottom) {
-    return null;
-  }
-
-  for (const row of rows) {
-    const rect = row.getBoundingClientRect();
-    if (clientY >= rect.top && clientY <= rect.bottom) {
-      return row.dataset[datasetKey] ?? null;
-    }
-  }
-
-  if (clientY < rows[0].getBoundingClientRect().top) {
-    return rows[0].dataset[datasetKey] ?? null;
-  }
-
-  return rows[rows.length - 1]?.dataset[datasetKey] ?? null;
-}
-
 export function getListboxOptionIndexAtClientY(
   clientY: number,
   metrics: ListboxHitTestMetrics

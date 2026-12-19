@@ -182,7 +182,6 @@ import {
   CHANNEL_RECOGNITION_SETTING_DESCRIPTORS,
   cloneChannelRecognitionSettings,
   createDefaultChannelRecognitionSettings,
-  deriveSpectralRgbGroupingEnabled,
   withChannelRecognitionSetting,
   type ChannelRecognitionSettingId,
   type ChannelRecognitionSettings
@@ -474,7 +473,6 @@ export class ViewerUi implements Disposable {
   private channelRecognitionNameRules: ChannelRecognitionNameRules = createDefaultChannelRecognitionNameRules();
   private channelRecognitionNameRuleDraft: ChannelRecognitionNameRules | null = null;
   private readonly channelRecognitionRuleRows = new Map<ChannelRecognitionNameRuleId, ChannelRecognitionRuleRowElements>();
-  private spectralRgbGroupingEnabled = DEFAULT_SPECTRAL_RGB_GROUPING_ENABLED;
   private invalidValueWarningEnabled = DEFAULT_INVALID_VALUE_WARNING_ENABLED;
   private viewerMode: ViewerMode = 'image';
   private panoramaDisplayMode: PanoramaDisplayMode = 'image';
@@ -1365,7 +1363,6 @@ export class ViewerUi implements Disposable {
     }
 
     this.channelRecognitionSettings = cloneChannelRecognitionSettings(settings);
-    this.spectralRgbGroupingEnabled = deriveSpectralRgbGroupingEnabled(this.channelRecognitionSettings);
     for (const descriptor of CHANNEL_RECOGNITION_SETTING_DESCRIPTORS) {
       const checkbox = this.getChannelRecognitionCheckbox(descriptor.id);
       if (!checkbox) {
@@ -1395,7 +1392,6 @@ export class ViewerUi implements Disposable {
       return;
     }
 
-    this.spectralRgbGroupingEnabled = enabled;
     this.setChannelRecognitionSettings({
       ...this.channelRecognitionSettings,
       'spectral.series': enabled,

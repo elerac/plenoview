@@ -14,11 +14,6 @@ export const THEMES = [
 
 export type ThemeId = (typeof THEMES)[number]['id'];
 
-export interface ThemeDefinition {
-  id: ThemeId;
-  label: string;
-}
-
 export function parseStoredTheme(value: string | null): ThemeId {
   return isThemeId(value) ? value : DEFAULT_THEME_ID;
 }

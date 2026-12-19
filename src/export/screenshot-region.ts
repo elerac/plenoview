@@ -16,12 +16,6 @@ export function isImageScreenshotRegion(
   return region.coordinateSpace === 'image';
 }
 
-export function isViewportScreenshotRegion(
-  region: ScreenshotRegionCrop
-): region is Pick<ExportViewportScreenshotRegion, 'coordinateSpace' | 'rect' | 'sourceViewport'> {
-  return region.coordinateSpace === 'viewport';
-}
-
 export function cloneScreenshotRegionCrop(region: ScreenshotRegionCrop): ScreenshotRegionCrop {
   return isImageScreenshotRegion(region)
     ? {
@@ -61,14 +55,6 @@ export function buildScaledScreenshotRegion(
     ...cloneScreenshotRegionCrop(region),
     outputWidth: Math.max(1, Math.round(cropSize.width * outputScale)),
     outputHeight: Math.max(1, Math.round(cropSize.height * outputScale))
-  };
-}
-
-export function cloneScreenshotRegion(region: ExportScreenshotRegion): ExportScreenshotRegion {
-  return {
-    ...cloneScreenshotRegionCrop(region),
-    outputWidth: region.outputWidth,
-    outputHeight: region.outputHeight
   };
 }
 

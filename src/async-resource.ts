@@ -25,13 +25,6 @@ export function pendingResource<T>(
     : { status: 'pending', key, requestId, previous };
 }
 
-export function startedResource<T>(
-  key: string,
-  requestId: number
-): AsyncResource<T> {
-  return pendingResource(key, requestId);
-}
-
 export function successResource<T>(key: string, value: T): AsyncResource<T> {
   return { status: 'success', key, value };
 }
@@ -98,10 +91,6 @@ export function isPendingMatch<T>(
   return resource.status === 'pending' && resource.key === key && resource.requestId === requestId;
 }
 
-export function isResourceForKey<T>(resource: AsyncResource<T>, key: string): boolean {
-  return resource.status !== 'idle' && resource.key === key;
-}
-
 export function getSuccessValue<T>(resource: AsyncResource<T>): T | undefined {
   if (resource.status === 'success') {
     return resource.value;
@@ -112,10 +101,6 @@ export function getSuccessValue<T>(resource: AsyncResource<T>): T | undefined {
   }
 
   return undefined;
-}
-
-export function getResourceKey<T>(resource: AsyncResource<T>): string | null {
-  return resource.status === 'idle' ? null : resource.key;
 }
 
 function isViewerError(error: unknown): error is ViewerError {

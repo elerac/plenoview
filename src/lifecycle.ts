@@ -142,7 +142,3 @@ export class AsyncOperationGate implements Disposable {
     }
   }
 }
-
-export function isAbortSignalAborted(signal: AbortSignal | null | undefined): boolean {
-  return Boolean(signal?.aborted);
-}

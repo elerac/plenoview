@@ -357,7 +357,7 @@ describe('display CPU materialization', () => {
   it('handles null display selections by returning black textures', () => {
     const layer = createLayer();
     const texture = buildSelectedDisplayTexture(layer, 2, 2, null);
-    expect(Array.from(texture)).toEqual(new Array(16).fill(0).map((value, index) => index % 4 === 3 ? 1 : 0));
+    expect(Array.from(texture)).toEqual(Array.from({ length: 16 }, (_, index) => index % 4 === 3 ? 1 : 0));
   });
 
   it('builds spectral RGB display textures and appends probe display values', () => {

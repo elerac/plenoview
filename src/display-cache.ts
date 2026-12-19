@@ -30,11 +30,6 @@ export interface DisplayCacheBudgetResolutionHints {
   jsHeapSizeLimitBytes?: number | null;
 }
 
-export interface ResolvedDisplayCacheBudget {
-  preference: DisplayCacheBudgetPreference;
-  budgetMb: number;
-}
-
 export type ResidentTextureResourceKind = Extract<ResidentResourceKind, 'source-texture' | 'derived-texture'>;
 
 export interface ResidentChannelResourceEntry {
@@ -226,17 +221,6 @@ export function resolveDisplayCacheBudgetMb(
   return resolveAutomaticDisplayCacheBudgetMb(hints);
 }
 
-export function resolveDisplayCacheBudget(
-  preference: DisplayCacheBudgetPreference,
-  hints: DisplayCacheBudgetResolutionHints = {}
-): ResolvedDisplayCacheBudget {
-  const normalizedPreference = normalizeDisplayCacheBudgetPreference(preference);
-  return {
-    preference: normalizedPreference,
-    budgetMb: resolveDisplayCacheBudgetMb(normalizedPreference, hints)
-  };
-}
-
 export function resolveAutomaticDisplayCacheBudgetMb(
   hints: DisplayCacheBudgetResolutionHints = {}
 ): number {
@@ -285,10 +269,6 @@ export function collectDisplayCacheBudgetEnvironmentHints(
   };
 }
 
-export function readStoredDisplayCacheBudgetMb(): number {
-  return readStoredDisplayCacheBudgetPreference().fixedMb;
-}
-
 export function readStoredDisplayCacheBudgetPreference(): DisplayCacheBudgetPreference {
   if (typeof window === 'undefined') {
     return createDefaultDisplayCacheBudgetPreference();
@@ -299,13 +279,6 @@ export function readStoredDisplayCacheBudgetPreference(): DisplayCacheBudgetPref
   } catch {
     return createDefaultDisplayCacheBudgetPreference();
   }
-}
-
-export function saveStoredDisplayCacheBudgetMb(valueMb: number): void {
-  saveStoredDisplayCacheBudgetPreference({
-    mode: 'fixed',
-    fixedMb: valueMb
-  });
 }
 
 export function saveStoredDisplayCacheBudgetPreference(preference: DisplayCacheBudgetPreference): void {

@@ -377,7 +377,7 @@ export class RenderCacheService implements Disposable {
       visibleBindings.push(this.createProtectedBinding(
         source.session.id,
         source.state.activeLayer,
-        this.resolveRequiredTextureChannelNames(source.session, layer, source.state)
+        this.resolveRequiredTextureChannelNames(layer, source.state)
       ));
     }
 
@@ -1672,7 +1672,6 @@ export class RenderCacheService implements Disposable {
   }
 
   private resolveRequiredTextureChannelNames(
-    session: OpenedImageSession,
     layer: DecodedLayer,
     state: RenderCacheDisplayState
   ): string[] {
