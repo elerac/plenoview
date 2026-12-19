@@ -1,4 +1,5 @@
 import { bootstrapApp } from './app/bootstrap';
+import { bufferStartupFileDrops } from './ui/file-drop-input';
 import { parseViewerBootstrapParams } from './embed/embed-params';
 import {
   initializeFullViewerHandoffReceiver,
@@ -7,6 +8,9 @@ import {
 } from './embed/embed-runtime';
 
 const params = parseViewerBootstrapParams(window.location);
+const stopBufferingDrops = params.uiMode === 'full' && import.meta.env.MODE !== 'desktop' && import.meta.env.MODE !== 'vscode'
+  ? bufferStartupFileDrops()
+  : null;
 const viewer = bootstrapApp({
   mode: params.uiMode,
   embedBottomPanel: params.bottomPanel,
@@ -37,5 +41,6 @@ void viewer.then((app) => {
   }
   console.error('Failed to load the viewer.', error);
 }).finally(() => {
+  stopBufferingDrops?.();
   document.getElementById('app')?.removeAttribute('aria-busy');
 });

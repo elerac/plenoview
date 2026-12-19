@@ -5,56 +5,23 @@ import {
   type FolderLoadAdmission
 } from '../folder-load-limits';
 import type { DragDropElements } from './elements';
-
-type FileSystemHandleLike = FileSystemFileHandleLike | FileSystemDirectoryHandleLike;
-
-interface FileSystemFileHandleLike {
-  kind: 'file';
-  name: string;
-  getFile: () => Promise<File>;
-}
-
-interface FileSystemDirectoryHandleLike {
-  kind: 'directory';
-  name: string;
-  values: () => AsyncIterable<FileSystemHandleLike>;
-}
-
-interface LegacyFileSystemEntryLike {
-  isFile: boolean;
-  isDirectory: boolean;
-  name: string;
-}
-
-interface LegacyFileSystemFileEntryLike extends LegacyFileSystemEntryLike {
-  isFile: true;
-  file: (success: (file: File) => void, error?: (error: DOMException) => void) => void;
-}
-
-interface LegacyFileSystemDirectoryReaderLike {
-  readEntries: (
-    success: (entries: LegacyFileSystemEntryLike[]) => void,
-    error?: (error: DOMException) => void
-  ) => void;
-}
-
-interface LegacyFileSystemDirectoryEntryLike extends LegacyFileSystemEntryLike {
-  isDirectory: true;
-  createReader: () => LegacyFileSystemDirectoryReaderLike;
-}
-
-type DirectoryAwareDataTransferItem = DataTransferItem & {
-  getAsEntry?: () => LegacyFileSystemEntryLike | null;
-  getAsFileSystemHandle?: () => Promise<FileSystemHandleLike | null>;
-};
+import {
+  captureFileDrop,
+  hasDroppedFiles,
+  listenForFileDrops,
+  type CapturedFileDrop,
+  type DroppedEntry,
+  type FileSystemDirectoryHandleLike,
+  type LegacyFileSystemEntryLike,
+  type LegacyFileSystemDirectoryEntryLike,
+  type LegacyFileSystemFileEntryLike
+} from './file-drop-input';
 
 interface ResolvedDroppedFiles {
   files: File[];
   containsDirectory: boolean;
   overrideLimits?: boolean;
 }
-
-type DroppedEntry = FileSystemHandleLike | LegacyFileSystemEntryLike;
 
 interface DragDropControllerCallbacks {
   onFolderSelected: (files: File[], options?: { overrideLimits?: boolean }) => void;
@@ -70,19 +37,10 @@ export class DragDropController implements Disposable {
     private readonly elements: DragDropElements,
     private readonly callbacks: DragDropControllerCallbacks
   ) {
-    this.disposables.addEventListener(window, 'dragover', (event) => {
-      if (!hasDroppedFiles(event)) {
-        return;
-      }
-      event.preventDefault();
-      if (event.dataTransfer) {
-        event.dataTransfer.dropEffect = 'copy';
-      }
-    });
-
-    this.disposables.addEventListener(window, 'drop', (event) => {
-      void this.handleDropEvent(event);
-    });
+    this.disposables.add(listenForFileDrops(input => {
+      this.showOverlay(false);
+      void this.handleDrop(input);
+    }));
 
     this.disposables.addEventListener(this.elements.viewerContainer, 'dragover', (event) => {
       if (!hasDroppedFiles(event)) {
@@ -106,7 +64,11 @@ export class DragDropController implements Disposable {
     });
 
     this.disposables.addEventListener(this.elements.viewerContainer, 'drop', (event) => {
-      void this.handleDropEvent(event, true);
+      if (!hasDroppedFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.showOverlay(false);
+      void this.handleDrop(captureFileDrop(event.dataTransfer));
     });
   }
 
@@ -123,19 +85,9 @@ export class DragDropController implements Disposable {
     this.elements.dropOverlay.classList.toggle('hidden', !show);
   }
 
-  private async handleDropEvent(event: DragEvent, stopPropagation = false): Promise<void> {
-    if (!hasDroppedFiles(event)) {
-      return;
-    }
-
-    event.preventDefault();
-    if (stopPropagation) {
-      event.stopPropagation();
-    }
-    this.showOverlay(false);
-
+  private async handleDrop(input: CapturedFileDrop): Promise<void> {
     const { files, containsDirectory, overrideLimits } = await resolveDroppedFiles(
-      event.dataTransfer,
+      input,
       this.callbacks.confirmLargeFolderLoad
     );
     if (this.disposed || files.length === 0) {
@@ -155,27 +107,10 @@ export class DragDropController implements Disposable {
   }
 }
 
-function hasDroppedFiles(event: DragEvent): boolean {
-  const types = event.dataTransfer?.types;
-  if (!types) {
-    return false;
-  }
-  return Array.from(types).includes('Files');
-}
-
 async function resolveDroppedFiles(
-  dataTransfer: DataTransfer | null | undefined,
+  { fallbackFiles, entries, handles }: CapturedFileDrop,
   confirmLargeFolderLoad?: (admission: FolderLoadAdmission) => Promise<boolean>
 ): Promise<ResolvedDroppedFiles> {
-  // The browser only exposes drop data for the duration of this event turn.
-  const fallbackFiles = Array.from(dataTransfer?.files ?? []);
-  const items: DirectoryAwareDataTransferItem[] = Array.from(dataTransfer?.items ?? [])
-    .filter(item => item.kind === 'file');
-  const handles = items.length > 0 && items.every(item => typeof item.getAsFileSystemHandle === 'function')
-    ? Promise.all(items.map(async item => item.getAsFileSystemHandle!()))
-    : null;
-  const entries = items.map(getDroppedEntry);
-
   // Keep the decision across a fallback if a subsequent handle read fails.
   let overrideLimits = false;
   const collect = async (roots: DroppedEntry[]): Promise<ResolvedDroppedFiles> => {
@@ -210,7 +145,7 @@ async function resolveDroppedFiles(
 
   if (handles) {
     try {
-      const roots = (await handles).filter(handle => handle !== null);
+      const roots = await handles;
       if (roots.length) {
         return await collect(roots);
       }
@@ -229,14 +164,6 @@ async function resolveDroppedFiles(
   }
 
   return { files: fallbackFiles, containsDirectory: false };
-}
-
-function getDroppedEntry(item: DirectoryAwareDataTransferItem): LegacyFileSystemEntryLike | null {
-  try {
-    return item.getAsEntry?.() ?? item.webkitGetAsEntry?.() ?? null;
-  } catch {
-    return null;
-  }
 }
 
 function isDirectory(

@@ -3,10 +3,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FOLDER_LOAD_LIMITS } from '../src/folder-load-limits';
 import { DragDropController } from '../src/ui/drag-drop';
+import { bufferStartupFileDrops } from '../src/ui/file-drop-input';
 
 let controller: DragDropController;
 
-afterEach(() => controller.dispose());
+afterEach(() => controller?.dispose());
 
 function drop(items: object[], confirmLargeFolderLoad?: () => Promise<boolean>, files: File[] = []) {
   const viewerContainer = document.createElement('div');
@@ -50,6 +51,38 @@ function largeFile() {
 }
 
 describe('folder drag and drop', () => {
+  it('captures early drops during the event and transfers them once to the mounted viewer', async () => {
+    const cleanup = bufferStartupFileDrops();
+    const file = new File(['pixel'], 'initial.exr');
+    const handle = vi.fn(async () => directoryHandle('early', [fileHandle(file)]));
+    const event = new Event('drop', { cancelable: true });
+    const transfer = { types: ['Files'], files: [], items: [{ kind: 'file', getAsFileSystemHandle: handle }] };
+    Object.defineProperty(event, 'dataTransfer', { value: transfer });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(handle).toHaveBeenCalledOnce();
+    transfer.items.length = 0;
+    const { onFolderSelected, onFilesDropped } = drop([]);
+    cleanup();
+    await nextTurn();
+    expect(onFolderSelected).toHaveBeenCalledOnce();
+    expect(onFolderSelected).toHaveBeenCalledWith([file]);
+    expect(file.webkitRelativePath).toBe('early/initial.exr');
+    expect(onFilesDropped).not.toHaveBeenCalled();
+  });
+
+  it('discards queued files when startup fails', async () => {
+    const cleanup = bufferStartupFileDrops();
+    const event = new Event('drop', { cancelable: true });
+    const file = new File(['pixel'], 'initial.exr');
+    Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [file] } });
+    window.dispatchEvent(event);
+    cleanup();
+    const { onFilesDropped } = drop([]);
+    await nextTurn();
+    expect(onFilesDropped).not.toHaveBeenCalled();
+  });
+
   it('pauses handles at the first count violation and resumes the same traversal once', async () => {
     const handles = Array.from({ length: 252 }, (_, i) => fileHandle(new File(['x'], `${i}.EXR`)));
     const tail = directoryHandle('aovs', handles.slice(250));
