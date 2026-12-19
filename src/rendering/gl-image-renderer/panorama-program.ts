@@ -5,7 +5,7 @@ import { normalizeEnvironmentSphereMaterial } from '../../environment-sphere-mat
 import { DISPLAY_SOURCE_SLOT_COUNT } from '../../display/bindings';
 import { COLORMAP_TEXTURE_UNIT, PATH_TRACING_ACCUMULATION_TEXTURE_UNIT, PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT, ENVIRONMENT_STOKES_TEXTURE_UNITS, PATH_TRACING_STOKES_TEXTURE_UNITS } from './constants';
 import { createPendingProgram, type PendingProgram } from './pending-program';
-import { createPanoramaFragmentSource, environmentRadianceFragmentSource, type PanoramaProgramKind } from './panorama-shader-source';
+import type { PanoramaProgramKind } from './panorama-shader-source';
 import { getCommonUniforms, getRequiredUniformLocation } from './program-utils';
 import type { PanoramaUniforms, ProgramBundle } from './types';
 
@@ -20,15 +20,36 @@ interface ProgramEntry {
   bundle: ProgramBundle<PanoramaUniforms> | null;
 }
 
+// Source text is shared by all canvases. Compiled programs belong to one WebGL context.
+let shaderSources: typeof import('./panorama-shader-source') | undefined;
+
+export async function preloadPanoramaShaders(): Promise<void> {
+  shaderSources ??= await import('./panorama-shader-source');
+}
+
 /** Only requested modes compile. Polling never asks the driver to wait for a link. */
 export class PanoramaPrograms {
   private readonly entries = new Map<string, ProgramEntry>();
+  private loadingSources = false;
+  private sourceError: Error | null = null;
   private disposed = false;
 
   constructor(private readonly gl: WebGL2RenderingContext) {}
 
   get(kind: ProgramKind, polarized = false, options: PathTracingProgramOptions = {}): ProgramBundle<PanoramaUniforms> | null {
     if (this.disposed) throw new Error('Renderer has been disposed.');
+    if (!shaderSources) {
+      if (this.sourceError) throw this.sourceError;
+      if (!this.loadingSources) {
+        this.loadingSources = true;
+        void preloadPanoramaShaders().catch((error: unknown) => {
+          this.sourceError = error instanceof Error ? error : new Error('Failed to load panorama shaders.');
+        });
+      }
+      // The render loop already polls pending links and can leave panorama at any time.
+      return null;
+    }
+
     const depolarizingSphere = Boolean(options.depolarizingSphere);
     const accumulationOnly = Boolean(options.accumulationOnly);
     const key = kind === 'pathTracing' && polarized
@@ -37,8 +58,8 @@ export class PanoramaPrograms {
     if (!entry) {
       entry = {
         pending: createPendingProgram(this.gl, vertexSource, kind === 'radiance'
-          ? environmentRadianceFragmentSource
-          : createPanoramaFragmentSource(kind, polarized, polarized ? depolarizingSphere : undefined,
+          ? shaderSources.environmentRadianceFragmentSource
+          : shaderSources.createPanoramaFragmentSource(kind, polarized, polarized ? depolarizingSphere : undefined,
             polarized && accumulationOnly)),
         bundle: null
       };

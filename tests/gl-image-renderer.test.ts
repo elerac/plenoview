@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getChannelDenseArray, __debugGetMaterializedChannelCount } from '../src/channel-storage';
 import {
   buildDisplaySourceBinding,
@@ -11,6 +11,7 @@ import { resolveDisplaySourceModeUniformValue } from '../src/display/gpu-binding
 import { buildSelectedDisplayTexture } from '../src/display/materialize-cpu';
 import { CONSTRAINED_DEPTH_POINTS, type DepthPointBudgetResolver } from '../src/depth-point-budget';
 import { clampPanoramaProjectionPitch } from '../src/interaction/panorama-geometry';
+import { preloadPanoramaShaders } from '../src/rendering/gl-image-renderer/panorama-program';
 import { GlImageRenderer } from '../src/rendering/gl-image-renderer';
 import type { GlImageRendererState } from '../src/rendering/gl-image-renderer/types';
 import type { ViewerState } from '../src/types';
@@ -40,7 +41,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('panorama shader loading', () => {
+  it('can leave the first panorama frame before the shader source download completes', async () => {
+    const { renderer, gl, canvas } = createHarness();
+    const state = createPanoramaState();
+    const created = vi.mocked(gl.createProgram).mock.calls.length;
+    expect(renderer.render(state)).toBe(true);
+    expect(canvas.getAttribute('aria-busy')).toBe('true');
+    expect(gl.createProgram).toHaveBeenCalledTimes(created);
+    expect(renderer.render({ ...state, viewerMode: 'image' })).toBe(false);
+    expect(canvas.getAttribute('aria-busy')).toBe('false');
+    renderer.dispose();
+    await vi.dynamicImportSettled();
+    expect(gl.createProgram).toHaveBeenCalledTimes(created);
+  });
+});
+
 describe('gl image renderer', () => {
+  beforeAll(preloadPanoramaShaders);
+
   it('keeps material preparation busy after shaders link and lets the user leave panorama', () => {
     const { renderer, gl, canvas } = createHarness();
     const cache = getRendererState(renderer).roughPlasticTransmittanceCache;
