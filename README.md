@@ -10,12 +10,13 @@ Plenoview is a multichannel OpenEXR viewer for computational imaging, rendering,
 
 1. Open the viewer in a browser with WebGL2. Drop an `.exr` file onto the canvas or choose **Gallery > cbox_rgb.exr**.
 2. Select a channel in the bottom strip. Expand a group to inspect individual components.
-3. Hover over a pixel to see its linear values in **Probe**. Click to lock the probe. Shift-drag a rectangle to measure a region.
+3. Hover over a pixel to see its linear values in **Probe**. Click to lock the probe. Choose **Measure ROI** and drag a rectangle, or Shift-drag, to measure a region.
 4. Adjust exposure or choose a palette under **Display**. Use **File > Export...** to save the result as a PNG. The source EXR stays unchanged.
 
 ## Features
 
-- Compare files side by side, inspect multipart layers, and measure channel statistics for an image or a region of interest.
+- Compare files or channels side by side. Link zoom, cursor and region measurements, then save the visible layout as a PNG.
+- Inspect multipart layers and measure channel statistics for an image or a region of interest.
 - Explore panoramas, light a scene with an HDR environment, or view depth and position channels as a 3D point cloud.
 - Convert spectral bands to RGB, visualize Stokes parameters, and inspect Mueller matrices.
 - Export full images, screenshot regions, batches of file and channel combinations, and colormap gradients.
