@@ -26,9 +26,11 @@ import {
   type ExportImageRequest,
   type ExportScreenshotRegionItem,
   type ExportScreenshotRegionsRequest,
-  type ExportImageTarget
+  type ExportImageTarget,
+  type ScreenshotReproductionMetadataExportOptions
 } from '../types';
 import type { ExportSaveResult } from '../platform';
+import { readMetadataOptions, syncSourceLocationOption } from './export-metadata-options';
 import { bindDialogBackdropDismiss } from './dialog-backdrop';
 import type { ExportImageDialogElements } from './elements';
 
@@ -89,6 +91,25 @@ export class ExportImageDialogController implements Disposable {
       void this.handleSubmit();
     });
 
+    this.disposables.addEventListener(this.elements.exportPaneLabelsCheckbox, 'change', () => {
+      if (this.open && this.dialogTarget?.kind === 'comparison') {
+        void this.refreshPreview();
+      }
+    });
+
+    this.disposables.addEventListener(this.elements.exportReproductionMetadataCheckbox, 'change', () => {
+      if (!this.dialogTarget) {
+        return;
+      }
+      this.applyDialogChrome(this.dialogTarget);
+      if (isScreenshotTarget(this.dialogTarget)) {
+        this.elements.exportFilenameInput.value = screenshotFilename(
+          this.elements.exportFilenameInput.value,
+          this.elements.exportReproductionMetadataCheckbox.checked
+        );
+      }
+    });
+
     this.disposables.addEventListener(this.elements.exportWidthInput, 'input', () => {
       this.handleScreenshotSizeInput('width');
     });
@@ -131,7 +152,10 @@ export class ExportImageDialogController implements Disposable {
     }
   }
 
-  openDialog(targetOverride: ExportImageTarget | null = null): void {
+  openDialog(
+    targetOverride: ExportImageTarget | null = null,
+    returnFocus: HTMLElement = this.elements.fileMenuButton
+  ): void {
     if (this.disposed) {
       return;
     }
@@ -141,7 +165,7 @@ export class ExportImageDialogController implements Disposable {
       return;
     }
 
-    this.restoreFocusTarget = this.elements.fileMenuButton;
+    this.restoreFocusTarget = returnFocus;
     this.dialogTarget = target;
     this.applyTarget(target);
     this.setError(null);
@@ -187,6 +211,8 @@ export class ExportImageDialogController implements Disposable {
   }
 
   private applyTarget(target: ExportImageTarget): void {
+    this.elements.exportPaneLabelsCheckbox.checked = true;
+    this.elements.exportReproductionMetadataCheckbox.checked = false;
     this.applyDialogChrome(target);
     this.elements.exportFilenameInput.value = target.filename;
     this.elements.exportCompressionInput.value = String(DEFAULT_PNG_COMPRESSION_LEVEL);
@@ -199,7 +225,6 @@ export class ExportImageDialogController implements Disposable {
       this.elements.exportHeightInput.value = '';
       this.elements.exportHeightInput.closest('.app-dialog-inline-field')?.classList.add('hidden');
       this.elements.exportReproductionMetadataField.classList.remove('hidden');
-      this.elements.exportReproductionMetadataCheckbox.checked = false;
       this.clearPreviewStage();
       this.setPreviewStatus(formatScreenshotRegionsStatus(target.regions, target.outputScale ?? 1));
     } else if (isScreenshotTarget(target)) {
@@ -210,7 +235,6 @@ export class ExportImageDialogController implements Disposable {
       this.elements.exportHeightFieldLabel.textContent = 'Height';
       this.elements.exportHeightInput.closest('.app-dialog-inline-field')?.classList.remove('hidden');
       this.elements.exportReproductionMetadataField.classList.remove('hidden');
-      this.elements.exportReproductionMetadataCheckbox.checked = false;
       this.elements.exportWidthInput.value = String(size.width);
       this.elements.exportHeightInput.value = String(size.height);
     } else {
@@ -220,29 +244,43 @@ export class ExportImageDialogController implements Disposable {
       this.elements.exportHeightFieldLabel.textContent = 'Height';
       this.elements.exportHeightInput.closest('.app-dialog-inline-field')?.classList.remove('hidden');
       this.elements.exportReproductionMetadataField.classList.add('hidden');
-      this.elements.exportReproductionMetadataCheckbox.checked = false;
       this.elements.exportWidthInput.value = '';
       this.elements.exportHeightInput.value = '';
     }
   }
 
   private applyDialogChrome(target: ExportImageTarget): void {
+    const metadata = this.elements.exportReproductionMetadataCheckbox.checked;
+    syncSourceLocationOption(this.elements.exportSourceLocationCheckbox, metadata);
+    this.elements.exportPaneLabelsCheckbox.closest('label')?.classList.toggle('hidden', target.kind !== 'comparison');
+    if (target.kind === 'comparison') {
+      this.elements.exportDialogTitle.textContent = 'Export Comparison';
+      this.elements.exportDialogSubtitle.textContent = 'Save all visible panes in one PNG at the current zoom and layout.';
+      this.elements.exportFilenameFieldLabel.textContent = 'Filename';
+      return;
+    }
     if (isScreenshotRegionsTarget(target)) {
       this.elements.exportDialogTitle.textContent = 'Export Screenshot Regions';
-      this.elements.exportDialogSubtitle.textContent = 'Export selected screenshot regions as a ZIP of PNG images.';
+      this.elements.exportDialogSubtitle.textContent = metadata
+        ? 'Save a ZIP with one PNG and one reproduction JSON file per region.'
+        : 'Save a ZIP with one PNG per region.';
       this.elements.exportFilenameFieldLabel.textContent = 'Archive';
       return;
     }
 
-    this.elements.exportDialogTitle.textContent = isScreenshotTarget(target) ? 'Export Screenshot' : 'Export Image';
-    this.elements.exportDialogSubtitle.textContent = isScreenshotTarget(target)
-      ? 'Export the selected screenshot region as a PNG.'
-      : 'Export the current display as a PNG.';
-    this.elements.exportFilenameFieldLabel.textContent = 'Filename';
+    const screenshot = isScreenshotTarget(target);
+    this.elements.exportDialogTitle.textContent = screenshot ? 'Export Screenshot' : 'Export Image';
+    this.elements.exportDialogSubtitle.textContent = screenshot
+      ? metadata
+        ? 'Save a ZIP containing the screenshot PNG and a reproduction JSON file.'
+        : 'Save the selected region as a PNG.'
+      : 'Save the full image as a PNG with the current display settings.';
+    this.elements.exportFilenameFieldLabel.textContent = screenshot && metadata ? 'Archive' : 'Filename';
   }
 
   private resetInputs(): void {
     this.elements.exportFilenameInput.value = '';
+    this.elements.exportReproductionMetadataCheckbox.checked = false;
     this.applyDialogChrome({ filename: 'image.png' });
     this.elements.exportCompressionInput.value = String(DEFAULT_PNG_COMPRESSION_LEVEL);
     this.elements.exportSizeField.classList.add('hidden');
@@ -251,7 +289,6 @@ export class ExportImageDialogController implements Disposable {
     this.elements.exportHeightFieldLabel.textContent = 'Height';
     this.elements.exportHeightInput.closest('.app-dialog-inline-field')?.classList.remove('hidden');
     this.elements.exportReproductionMetadataField.classList.add('hidden');
-    this.elements.exportReproductionMetadataCheckbox.checked = false;
     this.elements.exportWidthInput.value = '';
     this.elements.exportHeightInput.value = '';
     this.resetPreview();
@@ -291,11 +328,19 @@ export class ExportImageDialogController implements Disposable {
       return;
     }
 
+    const metadata = readMetadataOptions(
+      this.elements.exportReproductionMetadataCheckbox.checked,
+      this.elements.exportSourceLocationCheckbox
+    );
+    const input = this.elements.exportFilenameInput.value;
+    const archive = isScreenshotRegionsTarget(target) || Boolean(metadata.includeReproductionMetadata);
     const filename = isScreenshotRegionsTarget(target)
-      ? normalizeExportArchiveFilename(this.elements.exportFilenameInput.value)
-      : normalizeExportFilename(this.elements.exportFilenameInput.value);
+      ? normalizeExportArchiveFilename(input)
+      : isScreenshotTarget(target)
+        ? screenshotFilename(input, archive)
+        : normalizeExportFilename(input);
     if (!filename) {
-      this.setError(isScreenshotRegionsTarget(target) ? 'Enter an archive filename.' : 'Enter a filename.');
+      this.setError(archive ? 'Enter an archive filename.' : 'Enter a filename.');
       this.elements.exportFilenameInput.focus();
       return;
     }
@@ -323,7 +368,7 @@ export class ExportImageDialogController implements Disposable {
         outputScale,
         regions: buildScaledScreenshotRegions(target.regions, outputScale),
         pngCompressionLevel,
-        ...(this.elements.exportReproductionMetadataCheckbox.checked ? { includeReproductionMetadata: true } : {})
+        ...metadata
       };
       this.elements.exportFilenameInput.value = request.archiveFilename;
       this.setError(null);
@@ -364,19 +409,19 @@ export class ExportImageDialogController implements Disposable {
     }
 
     const request = parseExportImageRequest(target, {
-      filename,
-      format: this.elements.exportFormatSelect.value,
+      includePaneLabels: this.elements.exportPaneLabelsCheckbox.checked,
+      filename: archive ? filename.replace(/\.zip$/i, '.png') : filename,
       width: this.elements.exportWidthInput.value,
       height: this.elements.exportHeightInput.value,
       pngCompressionLevel,
-      includeReproductionMetadata: this.elements.exportReproductionMetadataCheckbox.checked
+      metadata
     });
     if (!request) {
       this.setError(isScreenshotTarget(target) ? 'Enter a positive width and height.' : 'Export failed.');
       return;
     }
 
-    this.elements.exportFilenameInput.value = request.filename;
+    this.elements.exportFilenameInput.value = filename;
     this.setError(null);
     const exportRequestId = this.takeRequestId();
     this.exportResource = pendingResource('export-image', exportRequestId);
@@ -491,6 +536,7 @@ export class ExportImageDialogController implements Disposable {
     }
 
     const previewRequest = target ? parseExportImagePreviewRequest(target, {
+      includePaneLabels: this.elements.exportPaneLabelsCheckbox.checked,
       width: this.elements.exportWidthInput.value,
       height: this.elements.exportHeightInput.value
     }) : null;
@@ -723,7 +769,8 @@ export class ExportImageDialogController implements Disposable {
     this.elements.exportDialogCancelButton.disabled = busy;
     this.elements.exportDialogSubmitButton.disabled = busy;
     this.elements.exportDialogSubmitButton.textContent = busy ? 'Exporting...' : 'Export';
-    this.elements.exportFormatSelect.disabled = true;
+    this.elements.exportSourceLocationCheckbox.disabled = busy;
+    this.elements.exportPaneLabelsCheckbox.disabled = busy;
   }
 
   private startExportProgress(): (update: ExportProgressUpdate) => void {
@@ -856,19 +903,30 @@ export function normalizeExportArchiveFilename(value: string): string {
   return trimmed.toLocaleLowerCase().endsWith('.zip') ? trimmed : `${trimmed}.zip`;
 }
 
+function screenshotFilename(value: string, archive: boolean): string {
+  const stem = value.trim().replace(/\.(png|zip)$/i, '');
+  return stem ? stem + (archive ? '.zip' : '.png') : '';
+}
+
 function parseExportImageRequest(
   target: ExportImageTarget,
   args: {
     filename: string;
-    format: string;
+    includePaneLabels: boolean;
     width: string;
     height: string;
     pngCompressionLevel: ExportImageRequest['pngCompressionLevel'];
-    includeReproductionMetadata: boolean;
+    metadata: ScreenshotReproductionMetadataExportOptions;
   }
 ): ExportImageRequest | null {
-  if (args.format !== 'png') {
-    return null;
+  if (target.kind === 'comparison') {
+    return {
+      mode: 'comparison',
+      filename: args.filename,
+      format: 'png',
+      includePaneLabels: args.includePaneLabels,
+      pngCompressionLevel: args.pngCompressionLevel
+    };
   }
 
   if (isScreenshotTarget(target)) {
@@ -886,7 +944,7 @@ function parseExportImageRequest(
       outputWidth,
       outputHeight,
       pngCompressionLevel: args.pngCompressionLevel,
-      ...(args.includeReproductionMetadata ? { includeReproductionMetadata: true } : {})
+      ...args.metadata
     };
   }
 
@@ -899,8 +957,12 @@ function parseExportImageRequest(
 
 function parseExportImagePreviewRequest(
   target: ExportImageTarget,
-  args: { width: string; height: string }
+  args: { width: string; height: string; includePaneLabels: boolean }
 ): ExportImagePreviewRequest | null {
+  if (target.kind === 'comparison') {
+    return { mode: 'comparison', includePaneLabels: args.includePaneLabels };
+  }
+
   if (!isScreenshotTarget(target)) {
     return { mode: 'image' };
   }

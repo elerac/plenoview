@@ -5690,14 +5690,31 @@ describe('view menu', () => {
     widthInput.value = '280';
     widthInput.dispatchEvent(new Event('input', { bubbles: true }));
     expect(heightInput.value).toBe('140');
-    metadataCheckbox.checked = true;
+    const sourceLocation = document.getElementById('export-source-location-checkbox') as HTMLInputElement;
+    const subtitle = document.getElementById('export-dialog-subtitle') as HTMLElement;
+    expect(document.getElementById('export-format-select')).toBeNull();
+    expect(sourceLocation.closest('label')?.classList.contains('hidden')).toBe(true);
+    metadataCheckbox.click();
+    expect(sourceLocation.closest('label')?.classList.contains('hidden')).toBe(false);
+    expect(sourceLocation.checked).toBe(false);
+    expect(filenameInput.value).toBe('image-screenshot.zip');
+    expect(document.getElementById('export-filename-field-label')?.textContent).toBe('Archive');
+    expect(subtitle.textContent).toMatch(/ZIP.*PNG.*JSON/);
+    sourceLocation.click();
+    filenameInput.value = 'edited.zip';
+    metadataCheckbox.click();
+    expect(filenameInput.value).toBe('edited.png');
+    expect(sourceLocation.checked).toBe(false);
+    expect(subtitle.textContent).not.toContain('ZIP');
+    metadataCheckbox.click();
+    expect(filenameInput.value).toBe('edited.zip');
 
     submitButton.click();
     await flushMicrotasks();
 
     expect(onExportImage).toHaveBeenCalledWith(
       {
-        filename: 'image-screenshot.png',
+        filename: 'edited.png',
         format: 'png',
         pngCompressionLevel: 9,
         mode: 'screenshot',
@@ -6302,7 +6319,12 @@ describe('view menu', () => {
     expect(getCheckedExportBatchCellColumnKeys()).toEqual(['RGB']);
     selectAllButton.click();
     expect(getCheckedExportBatchCellColumnKeys()).toEqual(['RGB', 'Z']);
-    metadataCheckbox.checked = true;
+    metadataCheckbox.click();
+    const sourceLocation = document.getElementById('export-batch-source-location-checkbox') as HTMLInputElement;
+    expect(sourceLocation.checked).toBe(false);
+    expect(sourceLocation.closest('label')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('export-batch-dialog-subtitle')?.textContent).toMatch(/ZIP.*PNG.*JSON/);
+    sourceLocation.click();
 
     submitButton.click();
     await flushMicrotasks();
@@ -6313,6 +6335,7 @@ describe('view menu', () => {
       format: 'png-zip',
       pngCompressionLevel: 9,
       includeReproductionMetadata: true,
+      includeSourceLocation: true,
       entries: [
         {
           mode: 'screenshot',
@@ -6424,12 +6447,18 @@ describe('view menu', () => {
       { mode: 'screenshot', outputWidth: 280, outputHeight: 140 }
     ]);
 
+    document.getElementById('export-reproduction-metadata-checkbox')!.click();
+    document.getElementById('export-source-location-checkbox')!.click();
+    expect(archiveInput.value).toBe('image-screenshot.zip');
+    expect(document.getElementById('export-dialog-subtitle')?.textContent).toMatch(/ZIP.*PNG.*JSON/);
     (document.getElementById('export-dialog-submit-button') as HTMLButtonElement).click();
     await flushMicrotasks();
 
     expect(onExportScreenshotRegions).toHaveBeenCalledWith(
       expect.objectContaining({
         archiveFilename: 'image-screenshot.zip',
+        includeReproductionMetadata: true,
+        includeSourceLocation: true,
         baseFilename: 'image.png',
         format: 'png-zip',
         mode: 'screenshot-regions',

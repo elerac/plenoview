@@ -37,6 +37,7 @@ import {
   type ExportScreenshotRegionItem
 } from '../types';
 import type { ExportSaveResult } from '../platform';
+import { readMetadataOptions, syncSourceLocationOption } from './export-metadata-options';
 import { bindDialogBackdropDismiss } from './dialog-backdrop';
 import type { ExportImageBatchDialogElements } from './elements';
 
@@ -204,6 +205,10 @@ export class ExportImageBatchDialogController implements Disposable {
 
     this.disposables.addEventListener(this.previewViewport, 'scroll', () => {
       this.schedulePreviewReprioritization();
+    });
+
+    this.disposables.addEventListener(this.elements.exportBatchReproductionMetadataCheckbox, 'change', () => {
+      this.applyDialogMode();
     });
 
     this.disposables.addEventListener(this.elements.exportBatchWidthInput, 'input', () => {
@@ -394,7 +399,6 @@ export class ExportImageBatchDialogController implements Disposable {
       this.elements.exportBatchHeightInput.closest('.app-dialog-inline-field')?.classList.add('hidden');
       this.elements.exportBatchWidthInput.value = String(Math.max(1, Math.round(this.screenshotOutputScale * 100)));
       this.elements.exportBatchHeightInput.value = '';
-      this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
     } else if (this.dialogMode === 'screenshot' && this.screenshotRegions.length === 1) {
       const region = this.screenshotRegions[0]!;
       this.elements.exportBatchSizeFieldLabel.textContent = 'Size';
@@ -403,7 +407,6 @@ export class ExportImageBatchDialogController implements Disposable {
       this.elements.exportBatchHeightInput.closest('.app-dialog-inline-field')?.classList.remove('hidden');
       this.elements.exportBatchWidthInput.value = String(region.outputWidth);
       this.elements.exportBatchHeightInput.value = String(region.outputHeight);
-      this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
     } else {
       this.elements.exportBatchSizeFieldLabel.textContent = 'Size';
       this.elements.exportBatchWidthFieldLabel.textContent = 'Width';
@@ -411,7 +414,6 @@ export class ExportImageBatchDialogController implements Disposable {
       this.elements.exportBatchHeightInput.closest('.app-dialog-inline-field')?.classList.remove('hidden');
       this.elements.exportBatchWidthInput.value = '';
       this.elements.exportBatchHeightInput.value = '';
-      this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
     }
     const remembered = this.resolveRememberedSelection(target);
     this.includeSplitRgbChannels = remembered?.includeSplitRgbChannels ?? false;
@@ -499,6 +501,7 @@ export class ExportImageBatchDialogController implements Disposable {
 
   private resetInputs(): void {
     this.abortPreviewWork({ clearCache: true });
+    this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
     this.applyDialogMode();
     this.elements.exportBatchArchiveFilenameInput.value = '';
     this.elements.exportBatchUseOpenFilesNamesCheckbox.checked = true;
@@ -509,7 +512,6 @@ export class ExportImageBatchDialogController implements Disposable {
     this.elements.exportBatchWidthFieldLabel.textContent = 'Width';
     this.elements.exportBatchHeightFieldLabel.textContent = 'Height';
     this.elements.exportBatchHeightInput.closest('.app-dialog-inline-field')?.classList.remove('hidden');
-    this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
     this.clearMatrixIndex();
     this.elements.exportBatchMatrix.replaceChildren();
     this.includeSplitRgbChannels = false;
@@ -527,16 +529,15 @@ export class ExportImageBatchDialogController implements Disposable {
       : screenshot
         ? 'Export Screenshot Batch'
         : 'Export Batch';
+    const metadata = screenshot && this.elements.exportBatchReproductionMetadataCheckbox.checked;
+    syncSourceLocationOption(this.elements.exportBatchSourceLocationCheckbox, metadata);
     this.elements.exportBatchDialogSubtitle.textContent = screenshot
-      ? multiRegion
-        ? 'Export selected file, channel, and screenshot region combinations as a ZIP of PNG images.'
-        : 'Export selected file and channel screenshots as a ZIP of PNG images.'
+      ? metadata
+        ? 'Save a ZIP with one PNG and one reproduction JSON file per selected screenshot.'
+        : 'Save a ZIP with one PNG per selected screenshot.'
       : 'Export selected file and channel combinations as a ZIP of PNG images.';
     this.elements.exportBatchSizeField.classList.toggle('hidden', !screenshot);
     this.elements.exportBatchReproductionMetadataField.classList.toggle('hidden', !screenshot);
-    if (!screenshot) {
-      this.elements.exportBatchReproductionMetadataCheckbox.checked = false;
-    }
   }
 
   private setBusy(busy: boolean): void {
@@ -556,6 +557,7 @@ export class ExportImageBatchDialogController implements Disposable {
     this.elements.exportBatchWidthInput.disabled = busy;
     this.elements.exportBatchHeightInput.disabled = busy;
     this.elements.exportBatchReproductionMetadataCheckbox.disabled = busy;
+    this.elements.exportBatchSourceLocationCheckbox.disabled = busy;
     this.updateSplitToggleState();
     this.updateSelectionActionState();
     this.elements.exportBatchDialogSubmitButton.disabled =
@@ -1630,9 +1632,10 @@ export class ExportImageBatchDialogController implements Disposable {
         entries,
         format: 'png-zip',
         pngCompressionLevel,
-        ...(this.dialogMode === 'screenshot' && this.elements.exportBatchReproductionMetadataCheckbox.checked
-          ? { includeReproductionMetadata: true }
-          : {})
+        ...readMetadataOptions(
+          this.dialogMode === 'screenshot' && this.elements.exportBatchReproductionMetadataCheckbox.checked,
+          this.elements.exportBatchSourceLocationCheckbox
+        )
       }, abortController.signal, reportProgress);
       if (this.abortController === abortController) {
         this.abortController = null;

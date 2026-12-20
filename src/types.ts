@@ -303,6 +303,7 @@ export interface PngExportOptions {
 
 export interface ScreenshotReproductionMetadataExportOptions {
   includeReproductionMetadata?: boolean;
+  includeSourceLocation?: boolean;
 }
 
 export interface ExportImageScreenshotRegion {
@@ -344,7 +345,17 @@ export type ExportScreenshotRequest =
   mode: 'screenshot';
 };
 
-export type ExportImageRequest = ExportFullImageRequest | ExportScreenshotRequest;
+export interface ExportComparisonOptions {
+  mode: 'comparison';
+  includePaneLabels: boolean;
+}
+
+export interface ExportComparisonRequest extends ExportComparisonOptions, PngExportOptions {
+  filename: string;
+  format: ExportImageFormat;
+}
+
+export type ExportImageRequest = ExportFullImageRequest | ExportScreenshotRequest | ExportComparisonRequest;
 
 export interface ExportScreenshotRegionsRequest
   extends PngExportOptions,
@@ -358,6 +369,7 @@ export interface ExportScreenshotRegionsRequest
 }
 
 export type ExportImagePreviewRequest =
+  | ExportComparisonOptions
   | { mode?: 'image' }
   | ({ mode: 'screenshot' } & ExportScreenshotRegion);
 
@@ -382,12 +394,10 @@ export type ExportImageBatchEntryRequest = ExportImageBatchPreviewRequest & {
   screenshotRegionCount?: number;
 };
 
-export interface ExportImageBatchRequest {
+export interface ExportImageBatchRequest extends PngExportOptions, ScreenshotReproductionMetadataExportOptions {
   archiveFilename: string;
   entries: ExportImageBatchEntryRequest[];
   format: 'png-zip';
-  pngCompressionLevel?: PngCompressionLevel;
-  includeReproductionMetadata?: boolean;
 }
 
 export type ExportProgressStage = 'preparing' | 'rendering' | 'encoding' | 'packaging';
@@ -417,6 +427,7 @@ export interface ExportColormapPreviewRequest {
 }
 
 export type ExportImageTarget =
+  | { filename: string; kind: 'comparison' }
   | {
       filename: string;
       kind?: 'image';

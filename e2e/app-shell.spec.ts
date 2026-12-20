@@ -1022,7 +1022,13 @@ test('exports image-viewer screenshot reproduction metadata as a zip download', 
   await expect(exportDialog).toBeVisible();
   await expect(reproductionMetadataCheckbox).toBeVisible();
   await expect(reproductionMetadataCheckbox).not.toBeChecked();
+  const sourceLocation = page.locator('#export-source-location-checkbox');
+  await expect(sourceLocation).toBeHidden();
   await reproductionMetadataCheckbox.check();
+  await expect(sourceLocation).toBeVisible();
+  await expect(sourceLocation).not.toBeChecked();
+  await expect(page.locator('#export-dialog-subtitle')).toHaveText(/ZIP.*PNG.*JSON/);
+  await expect(page.locator('#export-filename-input')).toHaveValue('cbox_rgb-screenshot.zip');
 
   const downloadPromise = page.waitForEvent('download');
   await exportSubmitButton.click();
@@ -1055,6 +1061,7 @@ test('exports image-viewer screenshot reproduction metadata as a zip download', 
     viewer: { viewerMode: string };
   };
   expect(metadata.schemaVersion).toBe(4);
+  expect(metadata).toMatchObject({ sourceImage: { source: { detail: null } } });
   expect(metadata.export).toMatchObject({
     pngFilename: 'cbox_rgb-screenshot.png',
     jsonFilename: 'cbox_rgb-screenshot.json'

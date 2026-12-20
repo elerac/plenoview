@@ -94,6 +94,7 @@ interface OpenedImageOptionEntry {
   displayNameIsCustom?: boolean;
   fileSizeBytes: number | null;
   sourceDetail: string;
+  isUrl: boolean;
   metadata: ViewerOpenedImageOption['metadata'];
   thumbnailDataUrl: string | null;
   thumbnailAspectRatio: number | null;
@@ -121,6 +122,7 @@ function buildLoadedOpenedImageEntry(
     displayName: session.displayName,
     ...(session.displayNameIsCustom ? { displayNameIsCustom: true } : {}),
     fileSizeBytes: session.fileSizeBytes,
+    isUrl: session.source.kind === 'url',
     sourceDetail: getSessionSourceDetail(session),
     metadata: layer?.metadata ?? null,
     thumbnailDataUrl: getSuccessValue(thumbnailResource) ?? null,
@@ -139,6 +141,7 @@ function buildPendingOpenedImageEntry(
     displayName: reservation.displayName,
     ...(reservation.displayNameIsCustom ? { displayNameIsCustom: true } : {}),
     fileSizeBytes: reservation.fileSizeBytes,
+    isUrl: reservation.source.kind === 'url',
     sourceDetail: getOpenedImageSourceDetail(reservation.source, reservation.filename),
     metadata: null,
     thumbnailDataUrl: null,
@@ -152,6 +155,14 @@ function buildPendingOpenedImageEntry(
   };
 }
 
+function getUrlLabelPath(url: string): string {
+  try {
+    return new URL(url, 'https://viewer.invalid/').pathname;
+  } catch {
+    return '';
+  }
+}
+
 function buildOpenedImageOptionLabels(entries: OpenedImageOptionEntry[]): string[] {
   const labels = entries.map((entry) => entry.displayName);
   const pathAwareSources = entries
@@ -160,7 +171,9 @@ function buildOpenedImageOptionLabels(entries: OpenedImageOptionEntry[]): string
       entry,
       source: {
         fallbackLabel: entry.displayName,
-        sourceDetail: entry.sourceDetail
+        // URLs may include private query parameters. Keep those out of
+        // path-aware labels and the archive names derived from them.
+        sourceDetail: entry.isUrl ? getUrlLabelPath(entry.sourceDetail) : entry.sourceDetail
       }
     }))
     .filter(({ entry }) => !entry.displayNameIsCustom);
@@ -422,7 +435,7 @@ function getBatchExportSourcePath(session: OpenedImageSession): string {
     return session.filename;
   }
   if (session.source.kind === 'path') {
-    return session.source.displayPath ?? session.source.path;
+    return session.source.relativePath || session.filename;
   }
 
   const relativePath = session.source.file.webkitRelativePath.trim();

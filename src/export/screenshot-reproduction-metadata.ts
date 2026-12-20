@@ -38,6 +38,7 @@ export interface BuildScreenshotReproductionMetadataArgs {
   pngFilename: string;
   jsonFilename?: string;
   pngCompressionLevel?: PngCompressionLevel;
+  includeSourceLocation?: boolean;
   region: ExportScreenshotRegion;
   session: OpenedImageSession;
   renderState: ViewerState;
@@ -123,6 +124,7 @@ export function buildScreenshotReproductionMetadata({
   pngFilename,
   jsonFilename = buildReproductionMetadataFilename(pngFilename),
   pngCompressionLevel,
+  includeSourceLocation = false,
   region,
   session,
   renderState,
@@ -176,7 +178,9 @@ export function buildScreenshotReproductionMetadata({
       sessionId: session.id,
       filename: session.filename,
       displayName: session.displayName,
-      source: resolveSourceIdentity(session),
+      source: includeSourceLocation
+        ? resolveSourceIdentity(session)
+        : { kind: session.source.kind === 'url' ? 'url' : 'file', detail: null },
       fileSizeBytes: session.fileSizeBytes,
       width: session.decoded.width,
       height: session.decoded.height

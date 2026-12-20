@@ -30,6 +30,11 @@ import {
   selectColormapLutById
 } from '../viewer-app-selectors';
 import { ViewerAppCore } from '../viewer-app-core';
+import { createViewerRenderSnapshotSelector } from '../viewer-app-render';
+import { renderPaneSources } from '../viewer-app-render-effects';
+import { selectViewerPaneLabels } from '../viewer-pane-state';
+import { captureComparisonFrame } from '../../export/comparison';
+import { computeViewerPaneRects, isSingleViewerPaneLayout, sameViewerPaneLayout } from '../../viewer-pane-layout';
 import type { ViewerAppState } from '../viewer-app-types';
 import type { DisplayController } from '../../controllers/display-controller';
 import type {
@@ -272,6 +277,54 @@ export function createImageExportPixelsResolver({
       throw new Error('No image is active.');
     }
 
+    if (request.mode === 'comparison') {
+      if (isSingleViewerPaneLayout(state.viewerPaneLayout)) {
+        throw new Error('Split the viewer to export a comparison.');
+      }
+      const renderer = getRenderer();
+      const cache = getRenderCache();
+      const { paneRenderSources: sources } = createViewerRenderSnapshotSelector()(state);
+      for (const source of sources) {
+        if (source.renderState.visualizationMode === 'colormap' && !source.colormapLut) {
+          throw new Error('A pane colormap is not ready for export.');
+        }
+        if (source.renderState.viewerMode === 'panorama') {
+          cache.prepareActiveSession(source.session, source.renderState);
+          await renderer.preparePanoramaPrograms(source.renderState, options.signal);
+          if (isDisposed()) throw createAbortError('Viewer application has been disposed.');
+          assertSessionCurrent(core.getState(), source.session, options.signal);
+        }
+      }
+
+      const current = core.getState();
+      if (!sameViewerPaneLayout(state.viewerPaneLayout, current.viewerPaneLayout)) {
+        throw createAbortError('The comparison layout changed before export finished.');
+      }
+      for (const source of sources) assertSessionCurrent(current, source.session, options.signal);
+
+      const { viewport, width, height } = renderer.getComparisonSize();
+      const panes = computeViewerPaneRects(state.viewerPaneLayout, viewport);
+      if (sources.length !== panes.length) {
+        throw new Error('Wait for all visible panes to load before exporting.');
+      }
+      return captureComparisonFrame({
+        size: options.previewMaxLongestEdge
+          ? resolveBoundedImageExportSize(width, height, options.previewMaxLongestEdge)
+          : { width, height },
+        viewport,
+        layout: state.viewerPaneLayout,
+        panes,
+        labels: request.includePaneLabels ? selectViewerPaneLabels(state) : null,
+        background: state.viewerBackground,
+        drawFrame: (context) => {
+          // The WebGL drawing buffer is transient. Redraw every pane and copy
+          // the result synchronously, before the browser composites the frame.
+          renderPaneSources(renderer, cache, panes, sources);
+          renderer.drawComparisonFrame(context);
+        }
+      });
+    }
+
     if (
       state.sessionState.visualizationMode === 'colormap' &&
       (
@@ -426,6 +479,7 @@ export async function handleExportImage(
     if (sourceSession && request.mode === 'screenshot' && request.includeReproductionMetadata) {
       const jsonFilename = buildReproductionMetadataFilename(request.filename);
       const metadata = buildScreenshotReproductionMetadata({
+        includeSourceLocation: request.includeSourceLocation,
         pngFilename: request.filename,
         jsonFilename,
         pngCompressionLevel: request.pngCompressionLevel,
@@ -455,7 +509,7 @@ export async function handleExportImage(
     } else {
       return await exportSink.saveBlob(createBlobFromBytes(pngBytes, 'image/png'), {
         filename: request.filename,
-        title: 'Export Image',
+        title: request.mode === 'comparison' ? 'Export Comparison' : 'Export Image',
         extensions: ['png']
       });
     }
@@ -602,6 +656,7 @@ export async function handleExportScreenshotRegions(
       if (request.includeReproductionMetadata) {
         const jsonFilename = buildReproductionMetadataFilename(outputFilename);
         const metadata = buildScreenshotReproductionMetadata({
+          includeSourceLocation: request.includeSourceLocation,
           pngFilename: outputFilename,
           jsonFilename,
           pngCompressionLevel: request.pngCompressionLevel,
@@ -923,6 +978,7 @@ async function commitNextBatchEncode({
   if (request.includeReproductionMetadata && pending.entry.mode === 'screenshot') {
     const jsonFilename = buildReproductionMetadataFilename(pending.entry.outputFilename);
     const metadata = buildScreenshotReproductionMetadata({
+      includeSourceLocation: request.includeSourceLocation,
       pngFilename: pending.entry.outputFilename,
       jsonFilename,
       pngCompressionLevel: request.pngCompressionLevel,
@@ -1464,6 +1520,13 @@ function restoreActiveRendererBinding(
   const state = core.getState();
   const activeSession = selectActiveSession(state);
   if (!activeSession) {
+    return;
+  }
+
+  if (state.viewerPaneLayout && !isSingleViewerPaneLayout(state.viewerPaneLayout)) {
+    const { paneRenderSources } = createViewerRenderSnapshotSelector()(state);
+    const panes = computeViewerPaneRects(state.viewerPaneLayout, renderer.getComparisonSize().viewport);
+    renderPaneSources(renderer, renderCache, panes, paneRenderSources);
     return;
   }
 

@@ -2135,7 +2135,7 @@ describe('bootstrap app lifecycle', () => {
       fileSizeBytes: 12,
       source: {
         kind: 'url',
-        url: '/shots/image.exr'
+        url: '/shots/image.exr?signature=temporary'
       },
       decoded: {
         width: 192,
@@ -2250,11 +2250,12 @@ describe('bootstrap app lifecycle', () => {
         depthTargetY: number;
         depthTargetZ: number;
       };
-      sourceImage: { filename: string; displayName: string; source: { detail: string }; width: number; height: number };
+      sourceImage: { filename: string; displayName: string; source: { detail: string | null }; width: number; height: number };
       display: { activeLayer: number; layerName: string; displaySelection: typeof rgbSelection; exposureEv: number };
     };
 
     expect(metadata.schemaVersion).toBe(4);
+    expect(JSON.stringify(metadata)).not.toContain('signature=temporary');
     expect(metadata.export).toMatchObject({
       pngFilename: 'image-screenshot.png',
       jsonFilename: 'image-screenshot.json',
@@ -2290,7 +2291,7 @@ describe('bootstrap app lifecycle', () => {
     expect(metadata.sourceImage).toMatchObject({
       filename: 'image.exr',
       displayName: 'Hero Plate.exr',
-      source: { detail: '/shots/image.exr' },
+      source: { kind: 'url', detail: null },
       width: 192,
       height: 48
     });
@@ -3282,6 +3283,7 @@ describe('bootstrap app lifecycle', () => {
         format: 'png-zip';
         pngCompressionLevel?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
         includeReproductionMetadata?: boolean;
+        includeSourceLocation?: boolean;
       }, signal: AbortSignal) => Promise<void>;
     };
 
@@ -3290,6 +3292,7 @@ describe('bootstrap app lifecycle', () => {
       format: 'png-zip',
       pngCompressionLevel: 7,
       includeReproductionMetadata: true,
+      includeSourceLocation: true,
       entries: [{
         sessionId: 'session-1',
         activeLayer: 0,
@@ -3331,6 +3334,7 @@ describe('bootstrap app lifecycle', () => {
       viewer: { viewerMode: string; panX: number; panY: number; panoramaHfovDeg: number };
       display: { layerName: string; displaySelection: typeof rgbSelection };
     };
+    expect(metadata).toMatchObject({ sourceImage: { source: { kind: 'url', detail: '/beauty.exr' } } });
     expect(metadata.export).toMatchObject({
       pngFilename: 'beauty-screenshot.RGB.png',
       jsonFilename: 'beauty-screenshot.RGB.json',

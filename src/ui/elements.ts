@@ -94,7 +94,6 @@ export interface Elements {
   exportDialogSubtitle: HTMLElement;
   exportFilenameFieldLabel: HTMLElement;
   exportFilenameInput: HTMLInputElement;
-  exportFormatSelect: HTMLSelectElement;
   exportCompressionInput: HTMLInputElement;
   exportSizeField: HTMLDivElement;
   exportSizeFieldLabel: HTMLElement;
@@ -104,6 +103,8 @@ export interface Elements {
   exportHeightInput: HTMLInputElement;
   exportReproductionMetadataField: HTMLElement;
   exportReproductionMetadataCheckbox: HTMLInputElement;
+  exportPaneLabelsCheckbox: HTMLInputElement;
+  exportSourceLocationCheckbox: HTMLInputElement;
   exportPreviewStage: HTMLDivElement;
   exportPreviewCanvas: HTMLCanvasElement;
   exportPreviewStatus: HTMLElement;
@@ -128,6 +129,7 @@ export interface Elements {
   exportBatchHeightInput: HTMLInputElement;
   exportBatchReproductionMetadataField: HTMLElement;
   exportBatchReproductionMetadataCheckbox: HTMLInputElement;
+  exportBatchSourceLocationCheckbox: HTMLInputElement;
   exportBatchSelectAllButton: HTMLButtonElement;
   exportBatchDeselectAllButton: HTMLButtonElement;
   exportBatchSplitToggleButton: HTMLButtonElement;
@@ -421,7 +423,6 @@ export type ExportImageDialogElements = Pick<
   | 'exportDialogSubtitle'
   | 'exportFilenameFieldLabel'
   | 'exportFilenameInput'
-  | 'exportFormatSelect'
   | 'exportCompressionInput'
   | 'exportSizeField'
   | 'exportSizeFieldLabel'
@@ -431,6 +432,8 @@ export type ExportImageDialogElements = Pick<
   | 'exportHeightInput'
   | 'exportReproductionMetadataField'
   | 'exportReproductionMetadataCheckbox'
+  | 'exportPaneLabelsCheckbox'
+  | 'exportSourceLocationCheckbox'
   | 'exportPreviewStage'
   | 'exportPreviewCanvas'
   | 'exportPreviewStatus'
@@ -461,6 +464,7 @@ export type ExportImageBatchDialogElements = Pick<
   | 'exportBatchHeightInput'
   | 'exportBatchReproductionMetadataField'
   | 'exportBatchReproductionMetadataCheckbox'
+  | 'exportBatchSourceLocationCheckbox'
   | 'exportBatchSelectAllButton'
   | 'exportBatchDeselectAllButton'
   | 'exportBatchSplitToggleButton'
@@ -714,7 +718,6 @@ export function resolveElements(): Elements {
     exportDialogSubtitle: requireElement('export-dialog-subtitle', HTMLElement),
     exportFilenameFieldLabel: requireElement('export-filename-field-label', HTMLElement),
     exportFilenameInput: requireElement('export-filename-input', HTMLInputElement),
-    exportFormatSelect: requireElement('export-format-select', HTMLSelectElement),
     exportCompressionInput: requireElement('export-compression-input', HTMLInputElement),
     exportSizeField: requireElement('export-size-field', HTMLDivElement),
     exportSizeFieldLabel: requireElement('export-size-field-label', HTMLElement),
@@ -722,6 +725,8 @@ export function resolveElements(): Elements {
     exportHeightFieldLabel: requireElement('export-height-field-label', HTMLElement),
     exportWidthInput: requireElement('export-width-input', HTMLInputElement),
     exportHeightInput: requireElement('export-height-input', HTMLInputElement),
+    exportPaneLabelsCheckbox: requireElement('export-pane-labels-checkbox', HTMLInputElement),
+    exportSourceLocationCheckbox: requireElement('export-source-location-checkbox', HTMLInputElement),
     exportReproductionMetadataField: requireElement('export-reproduction-metadata-field', HTMLElement),
     exportReproductionMetadataCheckbox: requireElement('export-reproduction-metadata-checkbox', HTMLInputElement),
     exportPreviewStage: requireElement('export-preview-stage', HTMLDivElement),
@@ -749,6 +754,7 @@ export function resolveElements(): Elements {
     exportBatchHeightFieldLabel: requireElement('export-batch-height-field-label', HTMLElement),
     exportBatchWidthInput: requireElement('export-batch-width-input', HTMLInputElement),
     exportBatchHeightInput: requireElement('export-batch-height-input', HTMLInputElement),
+    exportBatchSourceLocationCheckbox: requireElement('export-batch-source-location-checkbox', HTMLInputElement),
     exportBatchReproductionMetadataField: requireElement('export-batch-reproduction-metadata-field', HTMLElement),
     exportBatchReproductionMetadataCheckbox: requireElement(
       'export-batch-reproduction-metadata-checkbox',

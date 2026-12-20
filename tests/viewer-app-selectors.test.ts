@@ -213,6 +213,31 @@ describe('opened image option labels', () => {
     });
   });
 
+  it('keeps URL query strings and absolute desktop paths out of archive names', () => {
+    const core = new ViewerAppCore();
+    for (const index of [1, 2]) {
+      const session = createSession({
+        id: `session-${index}`,
+        filename: 'frame.exr',
+        displayName: index === 1 ? 'frame.exr' : 'frame.exr (2)',
+        sourceDetail: ''
+      });
+      session.source = { kind: 'url', url: 'https://example.com/shot/frame.exr?signature=temporary' };
+      core.dispatch({ type: 'sessionLoaded', session });
+    }
+    const local = createSession({
+      id: 'local', filename: 'plate.exr', displayName: 'plate.exr', sourceDetail: ''
+    });
+    local.source = {
+      kind: 'path', grantId: 'local', path: '/home/artist/shot/plate.exr',
+      filename: 'plate.exr', relativePath: 'shot/plate.exr', fileSizeBytes: 3
+    };
+    core.dispatch({ type: 'sessionLoaded', session: local });
+    const files = buildExportBatchTarget(core.getState())!.files;
+    expect(files.map((file) => file.label)).toEqual(['shot/frame.exr', 'shot/frame.exr (2)', 'plate.exr']);
+    expect(files.map((file) => file.sourcePath)).toEqual(['frame.exr', 'frame.exr', 'shot/plate.exr']);
+  });
+
   it('shows compact path labels for folder-loaded duplicate basenames', () => {
     const core = new ViewerAppCore();
     core.dispatch({

@@ -893,18 +893,12 @@
         >
           <div class="app-dialog-header">
             <h2 id="export-dialog-title" class="app-dialog-title">Export Image</h2>
-            <p id="export-dialog-subtitle" class="app-dialog-subtitle">Export the current display as a PNG.</p>
+            <p id="export-dialog-subtitle" class="app-dialog-subtitle" aria-live="polite">Save the full image as a PNG with the current display settings.</p>
           </div>
           <div class="app-dialog-body">
             <label class="app-dialog-field" for="export-filename-input">
               <span id="export-filename-field-label" class="app-dialog-field-label">Filename</span>
               <input id="export-filename-input" type="text" autocomplete="off" spellcheck="false" />
-            </label>
-            <label class="app-dialog-field" for="export-format-select">
-              <span class="app-dialog-field-label">Format</span>
-              <select id="export-format-select" disabled>
-                <option value="png">PNG</option>
-              </select>
             </label>
             <label class="app-dialog-field" for="export-compression-input">
               <span class="app-dialog-field-label">PNG compression</span>
@@ -923,6 +917,10 @@
                 </label>
               </div>
             </div>
+            <label class="app-dialog-checkbox hidden" for="export-pane-labels-checkbox">
+              <input id="export-pane-labels-checkbox" type="checkbox" checked />
+              <span>Include pane labels with filenames and channels</span>
+            </label>
             <label
               id="export-reproduction-metadata-field"
               class="app-dialog-checkbox hidden"
@@ -930,6 +928,10 @@
             >
               <input id="export-reproduction-metadata-checkbox" type="checkbox" />
               <span>Include reproduction JSON</span>
+            </label>
+            <label class="app-dialog-checkbox hidden" for="export-source-location-checkbox">
+              <input id="export-source-location-checkbox" type="checkbox" />
+              <span>Include the source path or full URL in JSON</span>
             </label>
             <div class="app-dialog-field">
               <span class="app-dialog-field-label">Preview</span>
@@ -975,7 +977,7 @@
         >
           <div class="app-dialog-header">
             <h2 id="export-batch-dialog-title" class="app-dialog-title">Export Batch</h2>
-            <p id="export-batch-dialog-subtitle" class="app-dialog-subtitle">Export selected file and channel combinations as a ZIP of PNG images.</p>
+            <p id="export-batch-dialog-subtitle" class="app-dialog-subtitle" aria-live="polite">Export selected file and channel combinations as a ZIP of PNG images.</p>
           </div>
           <div class="app-dialog-body">
             <label class="app-dialog-field" for="export-batch-archive-filename-input">
@@ -1010,6 +1012,10 @@
             >
               <input id="export-batch-reproduction-metadata-checkbox" type="checkbox" />
               <span>Include reproduction JSON</span>
+            </label>
+            <label class="app-dialog-checkbox hidden" for="export-batch-source-location-checkbox">
+              <input id="export-batch-source-location-checkbox" type="checkbox" />
+              <span>Include the source path or full URL in JSON</span>
             </label>
             <div class="app-dialog-field">
               <div class="app-dialog-field-heading">
