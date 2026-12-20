@@ -262,3 +262,18 @@ export function getListboxOptionIndexAtClientY(
 function isSelectedRow(row: HTMLElement): boolean {
   return row.getAttribute('aria-selected') === 'true';
 }
+
+export function createViewerDropIndicator(
+  container: HTMLElement,
+  className: string,
+  resolveFrame?: (clientX: number, clientY: number) => HTMLElement | null
+): (event: DragEvent | null) => void {
+  let highlighted: HTMLElement | null = null;
+  return (event) => {
+    const target = event ? resolveFrame?.(event.clientX, event.clientY) ?? container : null;
+    if (target === highlighted) return;
+    highlighted?.classList.remove(className);
+    target?.classList.add(className);
+    highlighted = target;
+  };
+}

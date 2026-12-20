@@ -10,6 +10,7 @@ import type { OpenedImageDropPlacement } from '../types';
 import type { OpenedImagesPanelElements } from './elements';
 import {
   applyListboxRowSizing,
+  createViewerDropIndicator,
   findClosestListRow,
   focusSelectedImageBrowserRow,
   getImageBrowserRows,
@@ -31,6 +32,7 @@ const OPENED_FILE_INFO_TOOLTIP_ANCHOR_SELECTOR =
   '.opened-file-thumbnail, .opened-file-thumbnail-loading, .file-row-icon';
 
 interface OpenedImagesPanelCallbacks {
+  resolveDropFrame?: (clientX: number, clientY: number) => HTMLElement | null;
   onOpenedImageSelected: (sessionId: string) => void;
   onOpenedImageDroppedToViewer: (sessionId: string, clientX: number, clientY: number) => void;
   onOpenedImageRowClick: () => void;
@@ -53,6 +55,7 @@ interface OpenedImageDropTarget {
 
 interface OpenedImageDragState {
   sessionId: string;
+  origin?: { previous?: string; next?: string };
   lastTargetKey: string | null;
   dropTarget: OpenedImageDropTarget | null;
   isDragging: boolean;
@@ -86,6 +89,7 @@ const OPENED_FILE_DRAG_IMAGE_OFFSET_Y = 16;
 
 export class OpenedImagesPanel implements Disposable {
   private readonly disposables = new DisposableBag();
+  private readonly setOpenedFileViewerDropTarget: (event: DragEvent | null) => void;
   private isLoading = false;
   private isViewerBlocked = false;
   private openedImageCount = 0;
@@ -93,6 +97,7 @@ export class OpenedImagesPanel implements Disposable {
   private openedImageItems: OpenedImageOptionItem[] = [];
   private suppressOpenedImageSelectionUntilMs = 0;
   private openedImageDragState: OpenedImageDragState | null = null;
+  private readonly rowMoves = new WeakMap<HTMLElement, Animation>();
   private openedFileRenameState: OpenedFileRenameState | null = null;
   private openedFilesFilterText = '';
   private restoreOpenedFilesFocusAfterLoading = false;
@@ -109,6 +114,13 @@ export class OpenedImagesPanel implements Disposable {
     private readonly elements: OpenedImagesPanelElements,
     private readonly callbacks: OpenedImagesPanelCallbacks
   ) {
+    const highlightViewer = createViewerDropIndicator(
+      elements.viewerContainer, 'is-opened-file-drop-target', callbacks.resolveDropFrame
+    );
+    this.setOpenedFileViewerDropTarget = event => {
+      elements.openedFilesList.classList.toggle('is-assigning-to-viewer', event !== null);
+      highlightViewer(event);
+    };
     this.elements.openedImagesSelect.disabled = true;
     this.elements.openedFilesFilterInput.disabled = true;
     this.elements.displayCacheBudgetModeInput.disabled = false;
@@ -171,9 +183,13 @@ export class OpenedImagesPanel implements Disposable {
     this.disposables.addEventListener(this.elements.openedFilesList, 'dragstart', (event) => {
       this.handleOpenedFileDragStart(event);
     });
-    this.disposables.addEventListener(this.elements.openedFilesList, 'dragover', (event) => {
-      this.handleOpenedFilesListDragOver(event);
-    });
+    // A reorder can move the placeholder under a stationary pointer. Accept it
+    // on entry even when the browser releases before another dragover.
+    for (const type of ['dragenter', 'dragover'] as const) {
+      this.disposables.addEventListener(this.elements.openedFilesList, type, event => {
+        this.handleOpenedFilesListDragOver(event);
+      });
+    }
     this.disposables.addEventListener(this.elements.openedFilesList, 'dragleave', (event) => {
       this.handleOpenedFilesListDragLeave(event);
     });
@@ -306,6 +322,7 @@ export class OpenedImagesPanel implements Disposable {
     }, true);
     this.disposables.addEventListener(document, 'keydown', (event) => {
       if (event.key === 'Escape') {
+        if (this.openedImageDragState) this.finishOpenedImagesDrag();
         this.hideOpenedFileInfoTooltip();
       }
     });
@@ -399,7 +416,7 @@ export class OpenedImagesPanel implements Disposable {
     this.finishOpenedImagesDrag();
     this.openedImagesActiveId = currentId;
     this.elements.openedImagesSelect.value = currentId;
-    this.callbacks.onReorderOpenedImage(currentId, targetSessionId, delta < 0 ? 'before' : 'after');
+    this.reorderOpenedImage(currentId, targetSessionId, delta < 0 ? 'before' : 'after');
     return true;
   }
 
@@ -478,6 +495,10 @@ export class OpenedImagesPanel implements Disposable {
     }
 
     this.openedImageCount = items.length;
+    if (items.length < 2) {
+      this.setOpenedFilesFilterText('');
+    }
+    this.elements.openedFilesFilterInput.closest('.opened-files-filter')?.classList.toggle('hidden', items.length < 2);
     this.openedImageItems = items.map((item) => ({ ...item }));
     if (
       this.openedFileRenameState &&
@@ -737,6 +758,7 @@ export class OpenedImagesPanel implements Disposable {
   }
 
   private handleOpenedFileDragStart(event: DragEvent): void {
+    if (this.openedImageDragState) this.finishOpenedImagesDrag();
     this.hideOpenedFileInfoTooltip();
     const row = findClosestListRow(event.target, 'sessionId');
     if (
@@ -792,6 +814,7 @@ export class OpenedImagesPanel implements Disposable {
     }
 
     const dragState = this.openedImageDragState!;
+    this.setOpenedFileViewerDropTarget(null);
     const dropTarget = this.getOpenedImageDropTargetAtClientPoint(event.clientX, event.clientY);
     if (!dropTarget) {
       dragState.dropTarget = null;
@@ -806,7 +829,6 @@ export class OpenedImagesPanel implements Disposable {
       event.dataTransfer.dropEffect = 'move';
     }
 
-    this.setOpenedFileViewerDropTarget(false);
     dragState.dropTarget = dropTarget;
     this.applyOpenedImageDragState();
 
@@ -820,7 +842,65 @@ export class OpenedImagesPanel implements Disposable {
       return;
     }
 
-    this.callbacks.onReorderOpenedImage(dragState.sessionId, dropTarget.sessionId, dropTarget.placement);
+    if (!dragState.origin) {
+      // Include filtered-out files so cancelling also restores the underlying order.
+      const items = getSelectableOpenedImageItems(this.openedImageItems);
+      const index = items.findIndex(item => item.id === dragState.sessionId);
+      dragState.origin = { previous: items[index - 1]?.id, next: items[index + 1]?.id };
+    }
+    this.reorderOpenedImage(dragState.sessionId, dropTarget.sessionId, dropTarget.placement);
+  }
+
+  private restoreOpenedFilePosition(): void {
+    const drag = this.openedImageDragState;
+    if (!drag?.origin || this.disposed) return;
+    const { previous, next } = drag.origin;
+    drag.origin = undefined;
+    const items = getSelectableOpenedImageItems(this.openedImageItems);
+    const index = items.findIndex(item => item.id === drag.sessionId);
+    if (index < 0) return;
+    if (next && items.some(item => item.id === next)) {
+      if (items[index + 1]?.id !== next) this.reorderOpenedImage(drag.sessionId, next, 'before');
+    } else if (previous && items[index - 1]?.id !== previous && items.some(item => item.id === previous)) {
+      this.reorderOpenedImage(drag.sessionId, previous, 'after');
+    }
+  }
+
+  private reorderOpenedImage(id: string, target: string, placement: OpenedImageDropPlacement): void {
+    const list = this.elements.openedFilesList;
+    if (!list.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      this.callbacks.onReorderOpenedImage(id, target, placement);
+      return;
+    }
+
+    // The keyed rows survive a reorder. Sample their current visual positions
+    // so a second move can start halfway through the preceding one.
+    const origin = list.getBoundingClientRect().top;
+    const before = Array.from(list.querySelectorAll<HTMLElement>('.opened-file-row'), row => ({
+      row, top: row.offsetTop, visualTop: row.getBoundingClientRect().top - origin
+    }));
+    this.callbacks.onReorderOpenedImage(id, target, placement);
+    const moves = before.filter(({ row, top }) => row.parentElement === list && row.offsetTop !== top);
+    for (const { row } of moves) this.rowMoves.get(row)?.cancel();
+    const nextOrigin = list.getBoundingClientRect().top;
+    const offsets = moves.map(({ row, visualTop }) => ({
+      row, dy: visualTop - (row.getBoundingClientRect().top - nextOrigin)
+    }));
+    for (const { row, dy } of offsets) {
+      if (Math.abs(dy) < 0.5) continue;
+      row.classList.toggle('opened-file-row--moving', row.dataset.sessionId === id);
+      const animation = row.animate([
+        { transform: `translateY(${dy}px)` },
+        { transform: 'translateY(0)' }
+      ], { duration: 200, easing: 'cubic-bezier(.33, 0, .2, 1)' });
+      this.rowMoves.set(row, animation);
+      const clear = () => {
+        if (this.rowMoves.get(row) !== animation) return;
+        this.rowMoves.delete(row);
+        row.classList.remove('opened-file-row--moving');
+      };
+      animation.onfinish = animation.oncancel = clear;
+    }
   }
 
   private handleOpenedFilesListDragLeave(event: DragEvent): void {
@@ -845,7 +925,7 @@ export class OpenedImagesPanel implements Disposable {
 
     event.preventDefault();
     event.stopPropagation();
-    this.finishOpenedImagesDrag();
+    this.finishOpenedImagesDrag('commit');
   }
 
   private handleViewerOpenedFileDragEnter(event: DragEvent): void {
@@ -856,7 +936,7 @@ export class OpenedImagesPanel implements Disposable {
     event.preventDefault();
     event.stopPropagation();
     this.clearOpenedFileReorderTarget();
-    this.setOpenedFileViewerDropTarget(true);
+    this.setOpenedFileViewerDropTarget(event);
   }
 
   private handleViewerOpenedFileDragOver(event: DragEvent): void {
@@ -870,7 +950,7 @@ export class OpenedImagesPanel implements Disposable {
       event.dataTransfer.dropEffect = 'copy';
     }
     this.clearOpenedFileReorderTarget();
-    this.setOpenedFileViewerDropTarget(true);
+    this.setOpenedFileViewerDropTarget(event);
   }
 
   private handleViewerOpenedFileDragLeave(event: DragEvent): void {
@@ -883,7 +963,7 @@ export class OpenedImagesPanel implements Disposable {
       return;
     }
 
-    this.setOpenedFileViewerDropTarget(false);
+    this.setOpenedFileViewerDropTarget(null);
   }
 
   private handleViewerOpenedFileDrop(event: DragEvent): void {
@@ -900,12 +980,13 @@ export class OpenedImagesPanel implements Disposable {
     this.callbacks.onOpenedImageDroppedToViewer(sessionId, clientX, clientY);
   }
 
-  private finishOpenedImagesDrag(): void {
+  private finishOpenedImagesDrag(result: 'commit' | 'cancel' = 'cancel'): void {
     this.hideOpenedFileInfoTooltip();
+    if (result === 'cancel') this.restoreOpenedFilePosition();
     const dragState = this.openedImageDragState;
     this.openedImageDragState = null;
     this.elements.openedFilesList.classList.remove('is-reordering');
-    this.setOpenedFileViewerDropTarget(false);
+    this.setOpenedFileViewerDropTarget(null);
     dragState?.dragImage?.remove();
     this.applyOpenedImageDragState();
 
@@ -938,10 +1019,6 @@ export class OpenedImagesPanel implements Disposable {
     }
   }
 
-  private setOpenedFileViewerDropTarget(active: boolean): void {
-    this.elements.viewerContainer.classList.toggle('is-opened-file-drop-target', active);
-  }
-
   private clearOpenedFileReorderTarget(): void {
     if (!this.openedImageDragState) {
       return;
@@ -949,6 +1026,7 @@ export class OpenedImagesPanel implements Disposable {
 
     this.openedImageDragState.dropTarget = null;
     this.openedImageDragState.lastTargetKey = null;
+    this.restoreOpenedFilePosition();
     this.applyOpenedImageDragState();
   }
 
@@ -986,10 +1064,11 @@ export class OpenedImagesPanel implements Disposable {
     }
 
     for (const row of rows) {
-      const rect = row.getBoundingClientRect();
-      if (clientY < rect.top || clientY > rect.bottom) {
-        continue;
-      }
+      // Hit-test the settled layout, never the row sliding under the pointer.
+      const rect = row.offsetParent === this.elements.openedFilesList
+        ? { top: listRect.top + row.offsetTop, height: row.offsetHeight }
+        : row.getBoundingClientRect();
+      if (clientY > rect.top + rect.height) continue;
 
       const sessionId = row.dataset.sessionId ?? null;
       if (!sessionId) {
@@ -1002,19 +1081,10 @@ export class OpenedImagesPanel implements Disposable {
       };
     }
 
-    const firstRow = rows[0];
     const lastRow = rows[rows.length - 1];
-    const firstSessionId = firstRow?.dataset.sessionId ?? null;
     const lastSessionId = lastRow?.dataset.sessionId ?? null;
-    if (!firstSessionId || !lastSessionId) {
+    if (!lastSessionId) {
       return null;
-    }
-
-    if (clientY < firstRow.getBoundingClientRect().top) {
-      return {
-        sessionId: firstSessionId,
-        placement: 'before'
-      };
     }
 
     return {

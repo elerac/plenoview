@@ -2939,7 +2939,7 @@ dialog.app-dialog--max-spp:not([open]) {
 .image-browser-heading {
   min-height: 26px;
   display: grid;
-  grid-template-columns: 0.8rem minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
@@ -2963,6 +2963,7 @@ dialog.app-dialog--max-spp:not([open]) {
 }
 
 .image-browser-toggle {
+  order: 1;
   width: 1rem;
   height: 1rem;
   display: grid;
@@ -3072,7 +3073,7 @@ dialog.app-dialog--max-spp:not([open]) {
   opacity: 0.62;
 }
 
-.image-browser-list.is-reordering {
+.image-browser-list.is-reordering:not(.is-assigning-to-viewer) {
   background: linear-gradient(180deg, rgba(75, 192, 255, 0.09), rgba(75, 192, 255, 0.02));
 }
 
@@ -3187,6 +3188,11 @@ dialog.app-dialog--max-spp:not([open]) {
   color: #ffffff;
 }
 
+.image-browser-list--files {
+  position: relative;
+  isolation: isolate;
+}
+
 .opened-file-row {
   position: relative;
   cursor: grab;
@@ -3203,8 +3209,52 @@ dialog.app-dialog--max-spp:not([open]) {
   cursor: grabbing;
 }
 
-.opened-file-row--dragging {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent) inset;
+.opened-file-row--moving:not(.opened-file-row--dragging) {
+  z-index: 1;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent) inset,
+    0 4px 10px #0005;
+}
+
+.image-browser-list--files .opened-file-row--moving:not(.opened-file-row--dragging)[aria-selected='false'] {
+  background: color-mix(in srgb, var(--accent) 14%, #171d26);
+  transition-property: box-shadow, scale;
+}
+
+/* The native drag image carries the filename. Keep the grid cells in place
+   so even a wrapped filename leaves a slot of exactly the same height. */
+.image-browser-list--files.is-reordering .opened-file-row--dragging > * {
+  pointer-events: none;
+}
+
+.image-browser-list--files.is-reordering:not(.is-assigning-to-viewer) .opened-file-row--dragging {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  outline: 1px dashed color-mix(in srgb, var(--accent) 62%, transparent);
+  outline-offset: -3px;
+  border-radius: 5px;
+  transition: none;
+}
+
+.image-browser-list--files:not(.is-assigning-to-viewer) .opened-file-row--dragging > * {
+  opacity: 0;
+}
+
+.image-browser-list--files.is-assigning-to-viewer .opened-file-row--dragging {
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .opened-file-row {
+    transition: background-color 120ms ease, box-shadow 120ms ease,
+      scale 160ms cubic-bezier(.33, 0, .2, 1);
+  }
+
+  .image-browser-list--files:not(.is-assigning-to-viewer) .opened-file-row--dragging {
+    scale: 0.965;
+  }
+
+  .opened-file-row:not(.opened-file-row--dragging) > * {
+    transition: opacity 120ms ease-out;
+  }
 }
 
 .opened-file-drag-image {
@@ -3276,12 +3326,12 @@ dialog.app-dialog--max-spp:not([open]) {
   pointer-events: none;
 }
 
-.opened-file-row--drop-before::before {
+.opened-file-row--drop-before:not(.opened-file-row--dragging)::before {
   top: -1px;
   opacity: 1;
 }
 
-.opened-file-row--drop-after::after {
+.opened-file-row--drop-after:not(.opened-file-row--dragging)::after {
   bottom: -1px;
   opacity: 1;
 }

@@ -9676,6 +9676,55 @@ describe('opened files actions', () => {
 });
 
 describe('opened files reordering', () => {
+  it.each(['list drop', 'viewer drop', 'cancel'])('only commits the preview order for a list drop (%s)', (action) => {
+    installUiFixture();
+    const items = ['one', 'two', 'three'].map(id => ({ id, label: id + '.exr' }));
+    const onOpenedImageSelected = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({
+      onOpenedImageSelected,
+      // Mirror the synchronous session update so the dragged row moves in the DOM.
+      onReorderOpenedImage(id: string, target: string, placement: string) {
+        const [item] = items.splice(items.findIndex(entry => entry.id === id), 1);
+        const index = items.findIndex(entry => entry.id === target);
+        items.splice(index + Number(placement === 'after'), 0, item);
+        ui.setOpenedImageOptions(items, 'one');
+        mockOpenedFilesListGeometry();
+      }
+    }));
+    ui.setOpenedImageOptions(items, 'one');
+    const list = document.getElementById('opened-files-list')!;
+    const [first, second] = mockOpenedFilesListGeometry();
+    const order = () => Array.from(list.querySelectorAll<HTMLElement>('.opened-file-row'), row => row.dataset.sessionId);
+    const dataTransfer = createMockDataTransfer();
+    const point = { clientX: 20, clientY: 5 };
+    second.dispatchEvent(createOpenedFileDragEvent('dragstart', dataTransfer));
+    first.dispatchEvent(createOpenedFileDragEvent('dragover', dataTransfer, point));
+    expect(order()).toEqual(['two', 'one', 'three']);
+    expect(list.querySelector('.opened-file-row--dragging')).toBe(second);
+    expect(list.classList.contains('is-assigning-to-viewer')).toBe(false);
+
+    if (action === 'list drop') {
+      // The placeholder can move under the pointer just before release.
+      const enter = createOpenedFileDragEvent('dragenter', dataTransfer, point);
+      second.dispatchEvent(enter);
+      expect(enter.defaultPrevented).toBe(true);
+      second.dispatchEvent(createOpenedFileDragEvent('drop', dataTransfer, point));
+    } else if (action === 'viewer drop') {
+      mockDomRect(ui.viewerContainer, { top: 0, bottom: 120, height: 120, left: 300, width: 420 });
+      ui.setViewerViewportRect({ top: 0, left: 300, width: 420, height: 120 });
+      const viewerPoint = { clientX: 360, clientY: 60 };
+      ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('dragenter', dataTransfer, viewerPoint));
+      expect(list.classList.contains('is-assigning-to-viewer')).toBe(true);
+      ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('drop', dataTransfer, viewerPoint));
+      expect(list.classList.contains('is-assigning-to-viewer')).toBe(false);
+      expect(onOpenedImageSelected).toHaveBeenCalledWith('two', expect.anything());
+    }
+    second.dispatchEvent(createOpenedFileDragEvent('dragend', dataTransfer));
+    expect(order()).toEqual(action === 'list drop' ? ['two', 'one', 'three'] : ['one', 'two', 'three']);
+    expect(list.classList.contains('is-assigning-to-viewer')).toBe(false);
+    expect(list.querySelector('.opened-file-row--dragging')).toBeNull();
+  });
+
   it('keeps the active image selected when dragging another open file to reorder', () => {
     installUiFixture();
 
@@ -9753,6 +9802,32 @@ describe('opened files reordering', () => {
     expect(dataTransfer.dropEffect).toBe('move');
     expect(thirdRow.classList.contains('opened-file-row--dragging')).toBe(true);
     expect(secondRow.classList.contains('opened-file-row--drop-before')).toBe(true);
+  });
+
+  it('uses settled row positions for drop targets while file rows slide past the pointer', () => {
+    installUiFixture();
+    const onReorderOpenedImage = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({ onReorderOpenedImage }));
+    ui.setOpenedImageOptions([
+      { id: 'one', label: 'first.exr' },
+      { id: 'two', label: 'second.exr' },
+      { id: 'three', label: 'third.exr' }
+    ], 'one');
+    const rows = mockOpenedFilesListGeometry();
+    rows.forEach((row, index) => {
+      Object.defineProperties(row, {
+        offsetParent: { value: row.parentElement },
+        offsetTop: { value: index * 20 },
+        offsetHeight: { value: 19 }
+      });
+    });
+    // The second row still looks like it is in the last slot.
+    mockDomRect(rows[1] as HTMLElement, { top: 40, bottom: 59, height: 19 });
+    const dataTransfer = createMockDataTransfer();
+    rows[0].dispatchEvent(createOpenedFileDragEvent('dragstart', dataTransfer));
+    rows[2].dispatchEvent(createOpenedFileDragEvent('dragover', dataTransfer, { clientX: 20, clientY: 35 }));
+    expect(onReorderOpenedImage).toHaveBeenCalledWith('one', 'two', 'after');
+    rows[0].dispatchEvent(createOpenedFileDragEvent('dragend', dataTransfer));
   });
 
   it('dispatches after-placement once per boundary when dragging into the bottom half of a row', () => {
@@ -10022,23 +10097,35 @@ describe('opened files reordering', () => {
 
     const rows = mockOpenedFilesListGeometry();
     const secondRow = rows[1] as HTMLDivElement;
+    const list = document.getElementById('opened-files-list')!;
     const openedImagesSelect = document.getElementById('opened-images-select') as HTMLSelectElement;
     const dataTransfer = createMockDataTransfer();
     mockDomRect(ui.viewerContainer, { top: 0, bottom: 120, height: 120, left: 300, width: 420 });
 
     secondRow.dispatchEvent(createOpenedFileDragEvent('dragstart', dataTransfer));
+    secondRow.dispatchEvent(createOpenedFileDragEvent('dragleave', dataTransfer, { relatedTarget: document.body }));
+    expect(secondRow.classList.contains('opened-file-row--dragging')).toBe(true);
+    expect(list.classList.contains('is-assigning-to-viewer')).toBe(false);
     ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('dragover', dataTransfer, {
       clientX: 360,
       clientY: 60
     }));
 
     expect(ui.viewerContainer.classList.contains('is-opened-file-drop-target')).toBe(true);
+    expect(list.classList.contains('is-assigning-to-viewer')).toBe(true);
 
     ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('dragleave', dataTransfer, {
       relatedTarget: document.body
     }));
 
     expect(ui.viewerContainer.classList.contains('is-opened-file-drop-target')).toBe(false);
+    expect(list.classList.contains('is-assigning-to-viewer')).toBe(false);
+    expect(secondRow.classList.contains('opened-file-row--dragging')).toBe(true);
+
+    // A rapid return to the list can reach dragover before the viewer sees dragleave.
+    ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('dragenter', dataTransfer, { clientX: 360, clientY: 60 }));
+    secondRow.dispatchEvent(createOpenedFileDragEvent('dragover', dataTransfer, { clientX: 20, clientY: 25 }));
+    expect(list.classList.contains('is-assigning-to-viewer')).toBe(false);
 
     secondRow.dispatchEvent(createOpenedFileDragEvent('dragend', dataTransfer));
 
@@ -13067,7 +13154,7 @@ function createChannelThumbnailDragEvent(
 }
 
 function createOpenedFileDragEvent(
-  type: 'dragstart' | 'dragover' | 'dragleave' | 'drop' | 'dragend',
+  type: 'dragstart' | 'dragenter' | 'dragover' | 'dragleave' | 'drop' | 'dragend',
   dataTransfer: DataTransfer,
   options: { clientX?: number; clientY?: number; relatedTarget?: EventTarget | null } = {}
 ): Event {
