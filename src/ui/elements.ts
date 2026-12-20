@@ -202,6 +202,7 @@ export interface Elements {
   errorBanner: HTMLDivElement;
   viewerContainer: HTMLElement;
   viewerContextMenu: HTMLDivElement;
+  viewerPaneSwapMenu: HTMLDivElement;
   viewerContextCopyImageButton: HTMLButtonElement;
   dropOverlay: HTMLDivElement;
   loadingOverlay: HTMLDivElement;
@@ -287,6 +288,7 @@ export interface Elements {
   probeOverlayCanvas: HTMLCanvasElement;
   rulerOverlaySvg: SVGSVGElement;
   rulerLabelOverlay: HTMLDivElement;
+  viewerPaneToolbar: HTMLDivElement;
   viewerPaneOverlay: HTMLDivElement;
   viewerCompareButton: HTMLButtonElement;
   viewerExitPreviewButton: HTMLButtonElement;
@@ -831,6 +833,7 @@ export function resolveElements(): Elements {
     gammaValue: requireElement('gamma-value', HTMLInputElement),
     errorBanner: requireElement('error-banner', HTMLDivElement),
     viewerContainer: requireElement('viewer-container', HTMLElement),
+    viewerPaneSwapMenu: requireElement('viewer-pane-swap-menu', HTMLDivElement),
     viewerContextMenu: requireElement('viewer-context-menu', HTMLDivElement),
     viewerContextCopyImageButton: requireElement('viewer-context-copy-image-button', HTMLButtonElement),
     dropOverlay: requireElement('drop-overlay', HTMLDivElement),
@@ -917,6 +920,7 @@ export function resolveElements(): Elements {
     probeOverlayCanvas: requireElement('probe-overlay-canvas', HTMLCanvasElement),
     rulerOverlaySvg: requireElement('ruler-overlay-svg', SVGSVGElement),
     rulerLabelOverlay: requireElement('ruler-label-overlay', HTMLDivElement),
+    viewerPaneToolbar: requireElement('viewer-pane-toolbar', HTMLDivElement),
     viewerPaneOverlay: requireElement('viewer-pane-overlay', HTMLDivElement),
     viewerCompareButton: requireElement('viewer-compare-button', HTMLButtonElement),
     viewerExitPreviewButton: requireElement('viewer-exit-preview-button', HTMLButtonElement),

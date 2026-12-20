@@ -1,0 +1,372 @@
+.viewer-pane-header,
+.viewer-pane-header button {
+  display: flex;
+  align-items: center;
+}
+
+.viewer-pane-frame {
+  container-type: inline-size;
+  overflow: hidden;
+}
+
+.viewer-pane-header {
+  --pane-surface: rgb(10 15 22 / 90%);
+  position: absolute;
+  inset: 5px 5px auto;
+  gap: 3px;
+  color: var(--text);
+  pointer-events: none;
+  user-select: none;
+  font-size: var(--type-label-size);
+  line-height: var(--type-label-line-height);
+}
+
+.viewer-pane-header button {
+  flex: none;
+  gap: 6px;
+  justify-content: center;
+  min-height: 28px;
+  min-width: 28px;
+  border: 0;
+  padding: 2px;
+  border-radius: 3px;
+  color: inherit;
+  font: inherit;
+  background: var(--pane-surface);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+#display-pane-id {
+  color: var(--accent);
+}
+
+.hide-pane-headers .viewer-pane-frame:not(.is-maximized) .viewer-pane-header,
+.viewer-pane-header button[hidden],
+.viewer-pane-header :is(.pane-channel, .pane-file):empty,
+.viewer-pane-header button:not([aria-haspopup]) .pane-grip,
+.is-window-preview .viewer-pane-toolbar,
+:is(.viewer-container:fullscreen, .is-window-preview) .viewer-pane-divider,
+:is(.viewer-container:fullscreen, .is-window-preview) .viewer-pane-frame:not(.is-maximized) .viewer-pane-header,
+.is-screenshot-selecting .viewer-pane-overlay {
+  display: none;
+}
+
+.is-screenshot-selecting .viewer-pane-toolbar {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.viewer-pane-header button[data-action=activate] {
+  flex: 0 1 auto;
+  padding: 3px 5px 3px 4px;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  min-width: 26px;
+  max-width: min(22rem, 100%);
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+.viewer-pane-header [data-action=activate][aria-haspopup] {
+  cursor: grab;
+}
+
+.is-swap-source .viewer-pane-header [data-action=activate] {
+  cursor: grabbing;
+}
+
+.viewer-pane-header button[data-action=activate]:hover {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Reserve the grip's space so a moving pointer never shifts the text. */
+.viewer-pane-header [aria-haspopup] .pane-grip {
+  flex: 0 0 8px;
+  height: 12px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.2px) 0 0 / 4px 4px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.viewer-pane-header [aria-haspopup]:is(:hover, :focus-visible) .pane-grip,
+.is-swap-source .viewer-pane-header [aria-haspopup] .pane-grip {
+  opacity: 0.8;
+}
+
+.viewer-pane-header button[data-action=close] {
+  margin-left: auto;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.viewer-pane-frame:is(.is-hovered, :has(.viewer-pane-header :focus-visible), :hover):not(.is-swap-source, .is-swap-target) [data-action=close] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.viewer-pane-header button[data-action=restore] {
+  padding-inline: 9px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.viewer-pane-header button[data-action=restore]:hover {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.viewer-pane-header button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.viewer-pane-header button[data-action=close]:hover {
+  background: #a73842;
+}
+
+.viewer-pane-header svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.pane-letter {
+  flex: none;
+  min-width: 19px;
+  text-align: center;
+  line-height: 19px;
+  background: var(--control-surface);
+  border-radius: 3px;
+}
+
+.is-active .pane-letter {
+  color: var(--bg);
+  background: var(--accent);
+}
+
+.pane-file,
+.pane-channel {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-file {
+  color: var(--text-dim);
+  flex-shrink: 2;
+}
+
+.pane-channel {
+  min-width: min(3ch, 50%);
+  font-weight: 600;
+}
+
+.viewer-pane-divider {
+  position: absolute;
+  z-index: 1;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.viewer-pane-divider[aria-orientation=vertical] {
+  width: 10px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+}
+
+.viewer-pane-divider[aria-orientation=horizontal] {
+  height: 10px;
+  transform: translateY(-50%);
+  cursor: row-resize;
+}
+
+.viewer-pane-divider::after {
+  content: '';
+  position: absolute;
+  background: var(--text-dim);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--bg);
+}
+
+.viewer-pane-divider[aria-orientation=vertical]::after {
+  inset: calc(50% - 12px) 3px;
+}
+
+.viewer-pane-divider[aria-orientation=horizontal]::after {
+  inset: 3px calc(50% - 12px);
+}
+
+.viewer-pane-divider:is(:hover, :active, :focus-visible)::after {
+  background: var(--accent);
+}
+
+.viewer-pane-frame.is-swap-source {
+  background: rgb(10 15 22 / 20%);
+}
+
+.viewer-pane-frame:is(.is-swap-target, .is-channel-thumbnail-drop-target, .is-opened-file-drop-target) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+
+@container (max-width: 150px) {
+  .viewer-pane-header {
+    inset: 3px 3px auto;
+    gap: 1px;
+  }
+
+  .viewer-pane-header button[data-action=activate] {
+    gap: 3px;
+    padding-inline: 3px;
+  }
+
+  .viewer-pane-header .pane-channel {
+    min-width: 0;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .viewer-pane-frame.is-active:not(.is-swap-source, .is-swap-target) [data-action=close] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .viewer-pane-header button[data-action] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  @container (max-width: 120px) {
+    .viewer-pane-header .pane-grip {
+      display: none;
+    }
+  }
+
+  /* Enlarge the grip without intercepting gestures along the full image edge. */
+  .viewer-pane-divider::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 32px;
+    height: 32px;
+  }
+}
+
+.pane-drag-preview {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  background: #101620;
+  color: #edf3fc;
+  border-radius: 7px;
+  box-shadow: 0 0 0 1px var(--accent), 0 7px 22px #000a, 0 2px 4px #0009;
+  will-change: transform;
+}
+
+.pane-drag-preview > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  font: 600 var(--type-label-size)/18px var(--font-ui);
+  white-space: nowrap;
+}
+
+.pane-drag-preview strong {
+  background: var(--accent);
+  color: var(--bg);
+  padding: 0 5px;
+  border-radius: 3px;
+}
+
+.pane-drag-preview span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-drag-preview b {
+  margin-left: auto;
+  color: var(--accent);
+}
+
+.pane-drag-preview canvas {
+  display: block;
+  margin: auto;
+  background: var(--viewer-background);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pane-drag-preview {
+    animation: pane-lift 120ms ease-out;
+  }
+
+  @keyframes pane-lift {
+    from { scale: 0.92; opacity: 0.65; }
+    to { scale: 1; opacity: 1; }
+  }
+}
+
+.pane-swap-transition {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pane-swap-slot {
+  position: absolute;
+  background: var(--bg);
+}
+
+.pane-swap-tile {
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto auto 0;
+  overflow: hidden;
+  background: var(--bg);
+  box-shadow: 0 5px 18px #0008;
+}
+
+.pane-swap-tile canvas {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 100%;
+  min-height: 100%;
+  object-fit: cover;
+  background: var(--viewer-background);
+}
+
+.pane-swap-tile span {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 7px 5px 4px;
+  border-radius: 3px;
+  background: rgb(10 15 22 / 90%);
+  color: var(--text);
+  font: 600 var(--type-label-size)/18px var(--font-ui);
+}
+
+.pane-swap-tile .pane-letter {
+  display: inline-block;
+  margin-right: 6px;
+}

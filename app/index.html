@@ -109,6 +109,8 @@
     <link rel="stylesheet" href="/src/style.css" />
     <link rel="stylesheet" href="/src/viewer-actions.css" />
     <link rel="stylesheet" href="/src/viewer-controls.css" />
+    <link rel="stylesheet" href="/src/viewer-panes.css" />
+    <link rel="stylesheet" href="/src/viewer-pane-toolbar.css" />
   </head>
   <body>
     <div id="app" class="app-shell" aria-busy="true">
@@ -240,10 +242,10 @@
               >
                 Full Screen Preview
               </button>
-              <div class="app-menu-separator hidden" role="separator" aria-orientation="horizontal"></div>
+              <div class="app-menu-separator" role="separator" aria-orientation="horizontal"></div>
               <button
                 id="window-single-pane-menu-item"
-                class="app-menu-item hidden"
+                class="app-menu-item"
                 type="button"
                 role="menuitem"
               >
@@ -251,7 +253,7 @@
               </button>
               <button
                 id="window-split-vertical-menu-item"
-                class="app-menu-item app-menu-item--with-shortcut hidden"
+                class="app-menu-item app-menu-item--with-shortcut"
                 type="button"
                 role="menuitem"
               >
@@ -260,7 +262,7 @@
               </button>
               <button
                 id="window-split-horizontal-menu-item"
-                class="app-menu-item app-menu-item--with-shortcut hidden"
+                class="app-menu-item app-menu-item--with-shortcut"
                 type="button"
                 role="menuitem"
               >
@@ -1162,6 +1164,67 @@
         </form>
       </div>
 
+      <div id="viewer-pane-toolbar" class="viewer-pane-toolbar hidden" role="group" aria-label="Compare images">
+        <div class="pane-layout-group" role="group" aria-label="Layout">
+          <button type="button" data-action="single" title="Show active pane only" aria-pressed="false">
+            <span class="pane-diagram" data-layout="single" aria-hidden="true"><i></i></span>
+            <span class="pane-count">1 pane</span>
+          </button>
+          <button type="button" data-action="pair" title="Show two panes" aria-pressed="false">
+            <span class="pane-diagram" data-layout="2" aria-hidden="true"><i></i><i></i></span>
+            <span class="pane-count">2 panes</span>
+          </button>
+          <button type="button" data-preset="2x2" title="Show four panes" aria-label="4 panes" aria-pressed="false">
+            <span class="pane-diagram" data-layout="2x2" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span class="pane-count">4 panes</span>
+          </button>
+          <button type="button" data-action="layouts" title="More layouts" aria-label="More layouts"
+            aria-expanded="false" aria-controls="viewer-pane-layouts">
+            <span class="pane-custom-count" hidden></span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+          </button>
+          <div class="pane-options" id="viewer-pane-layouts" role="group" aria-label="More layouts" hidden>
+            <div class="pane-layout-choices">
+              <button type="button" data-preset="2">Side by side</button>
+              <button type="button" data-preset="stacked">Stacked</button>
+              <button type="button" data-preset="3">3 columns</button>
+              <button type="button" data-preset="1+2" title="One large pane on the left and two stacked on the right">Large left</button>
+            </div>
+            <p class="pane-layout-hint"></p>
+            <div class="pane-recall" hidden>
+              <span>Show hidden panes</span>
+              <div class="pane-recall-list"></div>
+            </div>
+            <div class="pane-layout-settings">
+              <button type="button" data-action="equalize" title="Reset divider positions">Equalize</button>
+              <label><input type="checkbox" data-action="headers" checked />Headers</label>
+            </div>
+          </div>
+        </div>
+        <div class="pane-sync-group" role="group" aria-label="Sync">
+          <button type="button" data-action="sync" aria-pressed="true">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 12 4-4M6 9 4 11a3.5 3.5 0 0 0 5 5l2-2M14 11l2-2a3.5 3.5 0 0 0-5-5L9 6"/></svg>
+            <span class="pane-sync-label"></span><span class="pane-sync-short" aria-hidden="true"></span>
+          </button>
+          <button type="button" data-action="sync-settings" title="Sync settings" aria-label="Sync settings"
+            aria-expanded="false" aria-controls="viewer-pane-sync-settings">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+          </button>
+          <div class="pane-options" id="viewer-pane-sync-settings" role="group" aria-label="Sync settings" hidden>
+            <label><input type="checkbox" data-sync="view" checked />Pan and zoom</label>
+            <label><input type="checkbox" data-sync="cursor" checked />Cursor and probe</label>
+            <label><input type="checkbox" data-sync="roi" checked />Region of interest (ROI)</label>
+            <label>Coordinates
+              <select id="viewer-pane-mode" aria-label="Sync coordinates" title="Match pixel coordinates or relative image positions">
+                <option value="pixel">Pixel</option>
+                <option value="normalized">Normalized</option>
+              </select>
+            </label>
+            <p>Use the sync button to pause or resume the selected items together.</p>
+          </div>
+        </div>
+        <span class="pane-active-file"></span>
+      </div>
       <main id="main-layout" class="main-layout" data-panel="channels">
         <nav class="panel-switcher" aria-label="Viewer panels">
           <button type="button" data-panel="files" aria-controls="image-panel" aria-pressed="false">Files</button>
@@ -1524,6 +1587,7 @@
             <div class="loading-spinner" aria-hidden="true"></div>
             <span class="loading-message">Loading image...</span>
           </div>
+          <div id="viewer-pane-swap-menu" class="viewer-context-menu app-menu-dropdown hidden" role="menu" aria-label="Swap panes"></div>
           <div id="viewer-context-menu" class="viewer-context-menu app-menu-dropdown hidden" role="menu" aria-label="Image context menu">
             <button id="viewer-context-copy-image-button" class="app-menu-item" type="button" role="menuitem" data-copy-image-scale="1">Copy Image ×1</button>
             <button class="app-menu-item" type="button" role="menuitem" data-copy-image-scale="4">Copy Image ×4</button>

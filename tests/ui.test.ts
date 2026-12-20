@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { createSinglePaneLayout, splitActiveViewerPane } from '../src/viewer-pane-layout';
+import { applyViewerPaneAction, createSinglePaneLayout, splitActiveViewerPane } from '../src/viewer-pane-layout';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -3456,36 +3456,150 @@ describe('view menu', () => {
     expect(previewItem.getAttribute('aria-checked')).toBe('false');
   });
 
-  it('keeps Window menu controls in the DOM while hiding the requested menu buttons', () => {
+  it('exposes pane actions and keeps divider controls focused while resizing', () => {
+    installUiFixture();
+    const onViewerPaneAction = vi.fn();
+    const onViewerPaneActivated = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({ onViewerPaneAction, onViewerPaneActivated }));
+    const toolbar = document.getElementById('viewer-pane-toolbar')!;
+    const layout = splitActiveViewerPane(createSinglePaneLayout('photo'), 'vertical');
+    expect(toolbar.classList.contains('hidden')).toBe(true);
+    ui.setViewerPaneLayout(layout);
+    ui.setViewerViewportRect({ left: 0, top: 0, width: 600, height: 400 });
+    ui.setViewerPaneLabels({ A: { file: 'sample.exr', channel: 'RGB' } });
+    expect(toolbar.classList.contains('hidden')).toBe(false);
+    const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+    const activate = button('[data-pane-id=A] [data-action=activate]');
+    expect(activate.getAttribute('aria-label')).toContain('sample.exr · RGB');
+    activate.click();
+    expect(onViewerPaneActivated).toHaveBeenCalledWith([0]);
+    activate.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'maximize', id: 'A' });
+    activate.dispatchEvent(createPointerTestEvent('pointerdown', { clientX: 20, clientY: 15 }));
+    activate.dispatchEvent(createPointerTestEvent('pointermove', { clientX: 450, clientY: 15 }));
+    expect(document.querySelector('[data-pane-id=B]')!.classList.contains('is-swap-target')).toBe(true);
+    activate.dispatchEvent(createPointerTestEvent('pointerup', { clientX: 450, clientY: 15 }));
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'swap', firstId: 'A', secondId: 'B' });
+    button('[data-pane-id=B] [data-action=close]').click();
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'close', id: 'B' });
+    button('[data-action=layouts]').click();
+    button('[data-preset=stacked]').click();
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'preset', preset: 'stacked' });
+    button('[data-action=sync-settings]').click();
+    button('[data-sync=cursor]').click();
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'sync', patch: { cursor: false } });
+    const separator = document.querySelector<HTMLElement>('.viewer-pane-divider')!;
+    separator.focus();
+    separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'resize', path: [], ratio: 0.48 });
+    separator.dispatchEvent(createPointerTestEvent('pointerdown', { clientX: 300 }));
+    separator.dispatchEvent(createPointerTestEvent('pointermove', { clientX: 360 }));
+    separator.dispatchEvent(createPointerTestEvent('pointerup', { clientX: 360 }));
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'resize', path: [], ratio: 0.6 });
+    ui.setViewerViewportRect({ left: 0, top: 0, width: 640, height: 400 });
+    expect(document.activeElement).toBe(separator);
+    ui.setViewerPaneLayout(createSinglePaneLayout());
+    expect(toolbar.classList.contains('hidden')).toBe(true);
+    expect(document.querySelector('.viewer-pane-frame')).toBeNull();
+  });
+
+  it('distinguishes a header click from a quick drop using the release position', () => {
+    installUiFixture();
+    const onViewerPaneAction = vi.fn();
+    const onViewerPaneActivated = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({ onViewerPaneAction, onViewerPaneActivated }));
+    ui.setViewerPaneLayout(splitActiveViewerPane(createSinglePaneLayout('photo'), 'vertical'));
+    ui.setViewerViewportRect({ left: 0, top: 0, width: 600, height: 400 });
+    const header = document.querySelector<HTMLButtonElement>('[data-pane-id=A] [data-action=activate]')!;
+    const release = (x: number, type = 'pointerup') => {
+      header.dispatchEvent(createPointerTestEvent('pointerdown', { clientX: 20, clientY: 15 }));
+      header.dispatchEvent(createPointerTestEvent('pointermove', { clientX: 22, clientY: 15 }));
+      header.dispatchEvent(createPointerTestEvent(type, { clientX: x, clientY: 15 }));
+      header.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    };
+    release(450);
+    expect(onViewerPaneAction).toHaveBeenCalledWith({ kind: 'swap', firstId: 'A', secondId: 'B' });
+    release(450, 'pointercancel');
+    release(650);
+    release(150);
+    expect(onViewerPaneActivated).not.toHaveBeenCalled();
+    release(24);
+    expect(onViewerPaneActivated).toHaveBeenCalledTimes(1);
+    expect(onViewerPaneActivated).toHaveBeenCalledWith([0]);
+    expect(onViewerPaneAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels an in-progress header swap and clears both drop indicators on Escape', () => {
+    installUiFixture();
+    const onViewerPaneAction = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({ onViewerPaneAction }));
+    ui.setViewerPaneLayout(splitActiveViewerPane(createSinglePaneLayout('photo'), 'vertical'));
+    ui.setViewerViewportRect({ left: 0, top: 0, width: 600, height: 400 });
+    const header = document.querySelector<HTMLButtonElement>('[data-pane-id=A] [data-action=activate]')!;
+    expect(header.title).toContain('Drag');
+    expect(header.getAttribute('aria-keyshortcuts')).toBe('Shift+F10');
+    header.dispatchEvent(createPointerTestEvent('pointerdown', { clientX: 20, clientY: 15 }));
+    header.dispatchEvent(createPointerTestEvent('pointermove', { clientX: 450, clientY: 15 }));
+    expect(document.querySelector('.pane-drag-preview')?.textContent).toContain('⇄ B');
+    expect(document.querySelector('[data-pane-id=A].is-swap-source')).not.toBeNull();
+    expect(document.querySelector('[data-pane-id=B].is-swap-target')).not.toBeNull();
+    header.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    header.dispatchEvent(createPointerTestEvent('pointerup', { clientX: 450, clientY: 15 }));
+    expect(document.querySelector('.is-swap-source, .is-swap-target, .pane-drag-preview')).toBeNull();
+    expect(onViewerPaneAction).not.toHaveBeenCalled();
+  });
+
+  it('offers visible swap partners in spatial order, navigates them and clears stale choices', () => {
+    installUiFixture();
+    const onViewerPaneAction = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({ onViewerPaneAction }));
+    ui.setOpenedImageOptions([{ id: 'photo', label: 'sample.exr' }], 'photo');
+    const grid = applyViewerPaneAction(createSinglePaneLayout('photo'), { kind: 'preset', preset: '2x2' });
+    const swapped = applyViewerPaneAction(grid, { kind: 'swap', firstId: 'B', secondId: 'D' });
+    ui.setViewerPaneLayout(swapped);
+    ui.setViewerPaneLabels({ D: { file: 'sample.exr', channel: 'G' } });
+    const header = document.querySelector<HTMLButtonElement>('[data-pane-id=A] [data-action=activate]')!;
+    const menu = document.getElementById('viewer-pane-swap-menu')!;
+    const open = () => header.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    open();
+    expect(Array.from(menu.querySelectorAll('button'), b => b.dataset.swapWith)).toEqual(['D', 'C', 'B']);
+    expect(document.activeElement?.textContent).toContain('G');
+    expect(document.getElementById('viewer-context-menu')!.classList.contains('hidden')).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(menu.lastElementChild);
+    (menu.lastElementChild as HTMLButtonElement).click();
+    expect(onViewerPaneAction).toHaveBeenCalledWith({ kind: 'swap', firstId: 'A', secondId: 'B' });
+    expect(document.activeElement).toBe(header);
+    open();
+    ui.setViewerPaneLayout(applyViewerPaneAction(swapped, { kind: 'preset', preset: '2' }));
+    expect(menu.childElementCount).toBe(0);
+    open();
+    expect(menu.childElementCount).toBe(1);
+    const single = applyViewerPaneAction(swapped, { kind: 'preset', preset: 'single' });
+    ui.setViewerPaneLayout(single);
+    expect(header.hasAttribute('aria-haspopup')).toBe(false);
+    open();
+    expect(menu.classList.contains('hidden')).toBe(true);
+  });
+
+  it('shows pane commands in the Window menu alongside preview options', () => {
     installUiFixture();
 
-    const windowButton = document.getElementById('window-menu-button') as HTMLButtonElement;
-    const singlePaneItem = document.getElementById('window-single-pane-menu-item') as HTMLButtonElement;
-    const splitVerticalItem = document.getElementById('window-split-vertical-menu-item') as HTMLButtonElement;
-    const splitHorizontalItem = document.getElementById('window-split-horizontal-menu-item') as HTMLButtonElement;
     const visibleLabels = Array.from(document.querySelectorAll('#window-menu .app-menu-item:not(.hidden)')).map((item) => (
       item.textContent?.replace(/\s+/g, ' ').trim()
     ));
-    const visibleSeparators = Array.from(document.querySelectorAll('#window-menu .app-menu-separator:not(.hidden)'));
-    const hiddenPaneLabels = [singlePaneItem, splitVerticalItem, splitHorizontalItem].map((item) => (
-      item.textContent?.replace(/\s+/g, ' ').trim()
-    ));
-
-    expect(windowButton.classList.contains('hidden')).toBe(false);
-    expect(visibleLabels).toEqual(['Normal', 'Full Screen Preview']);
-    expect(visibleSeparators).toHaveLength(0);
-    expect(hiddenPaneLabels).toEqual(['Single Pane', 'Split Vertically ⌘D', 'Split Horizontally ⌘⇧D']);
-    expect(singlePaneItem.classList.contains('hidden')).toBe(true);
-    expect(splitVerticalItem.classList.contains('hidden')).toBe(true);
-    expect(splitHorizontalItem.classList.contains('hidden')).toBe(true);
+    expect(visibleLabels).toEqual([
+      'Normal', 'Full Screen Preview', 'Single Pane', 'Split Vertically ⌘D', 'Split Horizontally ⌘⇧D'
+    ]);
+    expect(document.querySelectorAll('#window-menu .app-menu-separator:not(.hidden)')).toHaveLength(1);
   });
 
-  it('routes Window pane menu commands through pane callbacks and disables screenshots while split', () => {
+  it('routes Window pane menu commands through pane callbacks and enables screenshots while split', () => {
     installUiFixture();
 
     const onViewerPaneSplit = vi.fn();
-    const onViewerPaneReset = vi.fn();
-    const ui = new ViewerUi(createUiCallbacks({ onViewerPaneSplit, onViewerPaneReset }));
+    const onViewerPaneAction = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({ onViewerPaneSplit, onViewerPaneAction }));
     ui.setOpenedImageOptions([{ id: 'session-1', label: 'image.exr' }], 'session-1');
     ui.setExportTarget({ filename: 'image.png' });
 
@@ -3494,9 +3608,10 @@ describe('view menu', () => {
     const splitHorizontalItem = document.getElementById('window-split-horizontal-menu-item') as HTMLButtonElement;
     const screenshotButton = document.getElementById('export-screenshot-button') as HTMLButtonElement;
 
-    expect(singlePaneItem.classList.contains('hidden')).toBe(true);
-    expect(splitVerticalItem.classList.contains('hidden')).toBe(true);
-    expect(splitHorizontalItem.classList.contains('hidden')).toBe(true);
+    const compareButton = document.getElementById('viewer-compare-button') as HTMLButtonElement;
+    expect(compareButton.classList.contains('hidden')).toBe(false);
+    compareButton.click();
+    expect(onViewerPaneAction).toHaveBeenCalledWith({ kind: 'preset', preset: '2' });
     expect(splitVerticalItem.disabled).toBe(false);
     expect(splitHorizontalItem.disabled).toBe(false);
     expect(singlePaneItem.disabled).toBe(true);
@@ -3508,12 +3623,58 @@ describe('view menu', () => {
     ui.setViewerPaneLayout(splitActiveViewerPane(createSinglePaneLayout('session-1'), 'vertical'));
 
     expect(singlePaneItem.disabled).toBe(false);
-    expect(screenshotButton.disabled).toBe(true);
+    expect(compareButton.classList.contains('hidden')).toBe(true);
+    expect(screenshotButton.disabled).toBe(false);
     splitHorizontalItem.click();
     expect(onViewerPaneSplit).toHaveBeenCalledWith('horizontal');
 
     singlePaneItem.click();
-    expect(onViewerPaneReset).toHaveBeenCalledTimes(1);
+    expect(onViewerPaneAction).toHaveBeenLastCalledWith({ kind: 'preset', preset: 'single' });
+  });
+
+  it('exports the split comparison with optional labels and restores ordinary screenshot controls', async () => {
+    installUiFixture();
+    const onExportImage = vi.fn(async () => ({ status: 'saved' }));
+    const onResolveExportImagePreview = vi.fn(async () => createPreviewPixels());
+    const ui = new ViewerUi(createUiCallbacks({ onExportImage, onResolveExportImagePreview }));
+    ui.setOpenedImageOptions([{ id: 'session-1', label: 'image.exr' }], 'session-1');
+    ui.setExportTarget({ filename: 'image.png' });
+    const layout = createSinglePaneLayout('session-1');
+    ui.setViewerPaneLayout(splitActiveViewerPane(layout, 'vertical'));
+    const camera = document.getElementById('app-screenshot-button') as HTMLButtonElement;
+    const labels = document.getElementById('export-pane-labels-checkbox') as HTMLInputElement;
+    const overlay = document.getElementById('screenshot-selection-overlay')!;
+    camera.click();
+    await flushMicrotasks();
+
+    expect(overlay.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('export-dialog-title')?.textContent).toBe('Export Comparison');
+    expect(labels.closest('label')?.classList.contains('hidden')).toBe(false);
+    expect(labels.checked).toBe(true);
+    expect(document.getElementById('export-reproduction-metadata-field')?.classList.contains('hidden')).toBe(true);
+    expect(onResolveExportImagePreview).toHaveBeenCalledWith(
+      { mode: 'comparison', includePaneLabels: true }, expect.any(AbortSignal)
+    );
+    labels.click();
+    await flushMicrotasks();
+    expect(onResolveExportImagePreview).toHaveBeenLastCalledWith(
+      { mode: 'comparison', includePaneLabels: false }, expect.any(AbortSignal)
+    );
+    document.getElementById('export-dialog-submit-button')!.click();
+    await flushMicrotasks();
+    expect(onExportImage).toHaveBeenCalledWith({
+      mode: 'comparison', filename: 'comparison.png', format: 'png', pngCompressionLevel: 9, includePaneLabels: false
+    }, expect.any(Function));
+    expect(document.activeElement).toBe(camera);
+    ui.setViewerPaneLayout(layout);
+    camera.click();
+    expect(overlay.classList.contains('hidden')).toBe(false);
+    document.getElementById('screenshot-selection-export-button')!.click();
+    await flushMicrotasks();
+    expect(labels.closest('label')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('export-dialog-title')?.textContent).toBe('Export Screenshot');
+    document.getElementById('export-dialog-cancel-button')!.click();
+    ui.dispose();
   });
 
   it('routes Cmd+D and Cmd+Shift+D to split commands without treating Ctrl+D as a shortcut', () => {
@@ -9995,11 +10156,18 @@ describe('opened files reordering', () => {
     ui.setViewerViewportRect({ top: 0, left: 300, width: 420, height: 120 });
 
     secondRow.dispatchEvent(createOpenedFileDragEvent('dragstart', dataTransfer));
+    ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('dragover', dataTransfer, {
+      clientX: 360,
+      clientY: 60
+    }));
+    const highlight = '.viewer-pane-frame.is-opened-file-drop-target';
+    expect(document.querySelector<HTMLElement>(highlight)?.dataset.panePath).toBe('0');
     ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('drop', dataTransfer, {
       clientX: 360,
       clientY: 60
     }));
 
+    expect(document.querySelector(highlight)).toBeNull();
     expect(onOpenedImageSelected).not.toHaveBeenCalled();
     expect(onOpenedImageAssignedToViewerPane).toHaveBeenCalledTimes(1);
     expect(onOpenedImageAssignedToViewerPane).toHaveBeenCalledWith('session-2', {
@@ -10774,6 +10942,58 @@ describe('channel thumbnail strip', () => {
         '#channel-thumbnail-strip .channel-thumbnail-tile[data-channel-value="channel:beauty.G"]'
       )?.getAttribute('aria-selected')
     ).toBe('true');
+  });
+
+  it.each([true, false])('targets a pane before matching its channels (compatible: %s)', (compatible) => {
+    installUiFixture();
+    const onRgbGroupChange = vi.fn();
+    const onViewerPaneActivated = vi.fn(() => {
+      const target = compatible ? ['beauty.R', 'beauty.G', 'beauty.B', 'beauty.A'] : ['Z'];
+      const items = buildChannelViewItems(target).map((item) => ({ ...item, thumbnailDataUrl: null }));
+      ui.setRgbGroupOptions(target, items[0]!.selection, items, 'target');
+    });
+    const ui = new ViewerUi(createUiCallbacks({ onRgbGroupChange, onViewerPaneActivated }));
+    mockDomRect(ui.viewerContainer, { left: 300, top: 0, width: 420, height: 120, bottom: 120 });
+    ui.setViewerPaneLayout(splitActiveViewerPane(createSinglePaneLayout('session-1'), 'vertical'));
+    ui.setViewerViewportRect({ top: 0, left: 300, width: 420, height: 120 });
+    const source = ['beauty.R', 'beauty.G', 'beauty.B'];
+    const items = buildChannelViewItems(source).map((item) => ({ ...item, thumbnailDataUrl: null }));
+    const channel = items.find((item) => item.value === 'channel:beauty.G')!;
+    ui.setRgbGroupOptions(source, channel.selection, items, 'source');
+
+    const data = createMockDataTransfer();
+    const tile = document.querySelector<HTMLElement>('.channel-thumbnail-tile[aria-selected="true"]')!;
+    tile.dispatchEvent(createChannelThumbnailDragEvent('dragstart', data));
+    const highlight = '.viewer-pane-frame.is-channel-thumbnail-drop-target';
+    ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('dragover', data, { clientX: 630, clientY: 60 }));
+    expect(document.querySelector<HTMLElement>(highlight)?.dataset.panePath).toBe('1');
+    ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('dragover', data, { clientX: 360, clientY: 60 }));
+    expect(document.querySelector<HTMLElement>(highlight)?.dataset.panePath).toBe('0');
+    expect(onViewerPaneActivated).not.toHaveBeenCalled();
+    ui.viewerContainer.dispatchEvent(createOpenedFileDragEvent('drop', data, { clientX: 360, clientY: 60 }));
+    expect(document.querySelector(highlight)).toBeNull();
+    expect(onViewerPaneActivated).toHaveBeenCalledWith([0]);
+    if (compatible) {
+      expect(onRgbGroupChange).toHaveBeenCalledTimes(1);
+      expect(onRgbGroupChange).toHaveBeenCalledWith(expect.objectContaining({ channel: 'beauty.G' }));
+      expect(getSelectedChannelThumbnailValue()).toBe('channel:beauty.G');
+    } else {
+      expect(onRgbGroupChange).not.toHaveBeenCalled();
+      expect(getSelectedChannelThumbnailValue()).toBe('channel:Z');
+      expect(document.getElementById('error-banner')?.textContent).toContain('beauty.G');
+    }
+    ui.dispose();
+  });
+
+  it('reveals an RGB group again when moving back from a pane showing a component', () => {
+    installUiFixture();
+    const ui = new ViewerUi(createUiCallbacks());
+    const names = ['beauty.R', 'beauty.G', 'beauty.B'];
+    const items = buildChannelViewItems(names).map((item) => ({ ...item, thumbnailDataUrl: null }));
+    ui.setRgbGroupOptions(names, items.find((item) => item.value === 'channel:beauty.G')!.selection, items);
+    expect(getSelectedChannelThumbnailValue()).toBe('channel:beauty.G');
+    ui.setRgbGroupOptions(names, items.find((item) => item.value === 'group:beauty')!.selection, items);
+    expect(getSelectedChannelThumbnailValue()).toBe('group:beauty');
   });
 
   it('clears the viewer thumbnail-drop affordance when the drag leaves the viewer', () => {
@@ -12903,7 +13123,7 @@ function createUiCallbacksBase() {
     onRulersVisibleChange: () => {},
     onViewerBackgroundChange: () => {},
     onViewerPaneSplit: () => {},
-    onViewerPaneReset: () => {},
+    onViewerPaneAction: () => {},
     onViewerPaneActivated: () => {},
     getScreenshotSelectionContext: () => ({
       viewerMode: 'image' as ViewerMode,

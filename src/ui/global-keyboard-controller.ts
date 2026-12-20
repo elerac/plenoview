@@ -35,6 +35,7 @@ interface GlobalKeyboardControllerCallbacks {
   openExportImageDialog: () => void;
   getViewerMode: () => ViewerMode;
   getOpenedImageCount: () => number;
+  restoreMaximizedPane: () => boolean;
   onViewerPaneSplit: (orientation: ViewerPaneSplitOrientation) => void;
   onViewerKeyboardNavigationInputChange: (input: ViewerKeyboardNavigationInput) => void;
   onViewerKeyboardZoomInputChange: (input: ViewerKeyboardZoomInput) => void;
@@ -100,22 +101,24 @@ export class GlobalKeyboardController implements Disposable {
         return;
       }
 
-      if (event.key === 'Escape' && this.callbacks.isWindowPreviewActive()) {
-        event.preventDefault();
-        this.callbacks.setWindowPreviewEnabled(false);
-        return;
-      }
-
-      if (event.key === 'Escape' && this.callbacks.isScreenshotSelectionActive()) {
-        event.preventDefault();
-        this.callbacks.cancelScreenshotSelection();
-        return;
-      }
-
       if (isPrimarySaveKeyboardEvent(event)) {
         event.preventDefault();
-        if (!this.isDialogOpen()) {
+        if (!this.isDialogOpen() && !this.callbacks.hasOpenMenu() &&
+            !this.callbacks.isScreenshotSelectionActive() && !this.callbacks.isWindowPreviewActive()) {
           this.callbacks.openExportImageDialog();
+        }
+        return;
+      }
+
+      if (event.key === 'Escape' && !event.defaultPrevented && !this.isDialogOpen() && !this.callbacks.hasOpenMenu()) {
+        if (this.callbacks.isWindowPreviewActive()) {
+          event.preventDefault();
+          this.callbacks.setWindowPreviewEnabled(false);
+        } else if (this.callbacks.isScreenshotSelectionActive()) {
+          event.preventDefault();
+          this.callbacks.cancelScreenshotSelection();
+        } else if (!event.repeat && !isEditableKeyboardEvent(event) && this.callbacks.restoreMaximizedPane()) {
+          event.preventDefault();
         }
         return;
       }
@@ -142,6 +145,8 @@ export class GlobalKeyboardController implements Disposable {
 
       if (
         (event.key === 'f' || event.key === 'F') &&
+        !event.repeat &&
+        !this.isViewerShortcutBlocked(event) &&
         !event.altKey &&
         !event.ctrlKey &&
         !event.metaKey &&
@@ -206,20 +211,19 @@ export class GlobalKeyboardController implements Disposable {
     return this.verticalNavigationTarget;
   }
 
+  private isViewerShortcutBlocked(event: KeyboardEvent): boolean {
+    return event.defaultPrevented ||
+      this.isDialogOpen() ||
+      this.callbacks.isScreenshotSelectionActive() ||
+      this.callbacks.hasOpenMenu();
+  }
+
   private handleViewerPaneShortcutKeyDown(event: KeyboardEvent): boolean {
     if (
-      event.defaultPrevented ||
       !isViewerPaneSplitKeyboardEvent(event) ||
+      this.isViewerShortcutBlocked(event) ||
       event.repeat ||
       isEditableKeyboardEvent(event) ||
-      this.callbacks.isExportImageDialogOpen() ||
-      this.callbacks.isExportImageBatchDialogOpen() ||
-      this.callbacks.isExportColormapDialogOpen() ||
-      this.callbacks.isFolderLoadDialogOpen() ||
-      this.callbacks.isSettingsDialogOpen() ||
-      this.callbacks.isMetadataDialogOpen() ||
-      this.callbacks.isScreenshotSelectionActive() ||
-      this.callbacks.hasOpenMenu() ||
       this.callbacks.getOpenedImageCount() === 0
     ) {
       return false;
@@ -232,21 +236,14 @@ export class GlobalKeyboardController implements Disposable {
 
   private handleGlobalPanelNavigationKeyDown(event: KeyboardEvent): boolean {
     if (
-      event.defaultPrevented ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
       event.shiftKey ||
+      this.isViewerShortcutBlocked(event) ||
       this.isLocalKeyboardNavigationEvent(event) ||
       isEditableKeyboardEvent(event) ||
-      this.callbacks.isExportImageDialogOpen() ||
-      this.callbacks.isExportImageBatchDialogOpen() ||
-      this.callbacks.isExportColormapDialogOpen() ||
-      this.callbacks.isSettingsDialogOpen() ||
-      this.callbacks.isMetadataDialogOpen() ||
-      this.callbacks.isScreenshotSelectionActive() ||
-      this.callbacks.isWindowPreviewActive() ||
-      this.callbacks.hasOpenMenu()
+      this.callbacks.isWindowPreviewActive()
     ) {
       return false;
     }
@@ -289,19 +286,11 @@ export class GlobalKeyboardController implements Disposable {
   private handleGlobalOpenedFilesReorderKeyDown(event: KeyboardEvent): boolean {
     const delta = getOpenedFilesKeyboardReorderDelta(event);
     if (
-      event.defaultPrevented ||
       delta === null ||
+      this.isViewerShortcutBlocked(event) ||
       this.isLocalKeyboardNavigationEvent(event) ||
       isEditableKeyboardEvent(event) ||
-      this.callbacks.isExportImageDialogOpen() ||
-      this.callbacks.isExportImageBatchDialogOpen() ||
-      this.callbacks.isExportColormapDialogOpen() ||
-      this.callbacks.isFolderLoadDialogOpen() ||
-      this.callbacks.isSettingsDialogOpen() ||
-      this.callbacks.isMetadataDialogOpen() ||
-      this.callbacks.isScreenshotSelectionActive() ||
-      this.callbacks.isWindowPreviewActive() ||
-      this.callbacks.hasOpenMenu()
+      this.callbacks.isWindowPreviewActive()
     ) {
       return false;
     }
@@ -319,33 +308,23 @@ export class GlobalKeyboardController implements Disposable {
   }
 
   private handleGlobalViewerKeyboardNavigationKeyDown(event: KeyboardEvent): boolean {
+    const direction = getViewerKeyboardNavigationDirection(event.key);
     if (
-      event.defaultPrevented ||
+      !direction ||
+      this.isViewerShortcutBlocked(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
       event.shiftKey ||
       isEditableKeyboardEvent(event) ||
-      this.callbacks.isExportImageDialogOpen() ||
-      this.callbacks.isExportImageBatchDialogOpen() ||
-      this.callbacks.isExportColormapDialogOpen() ||
-      this.callbacks.isSettingsDialogOpen() ||
-      this.callbacks.isMetadataDialogOpen() ||
-      this.callbacks.isScreenshotSelectionActive() ||
       this.callbacks.getOpenedImageCount() === 0 ||
-      this.callbacks.isWindowPreviewActive() ||
-      this.callbacks.hasOpenMenu()
+      this.callbacks.isWindowPreviewActive()
     ) {
       return false;
     }
 
     const viewerMode = this.callbacks.getViewerMode();
     if (viewerMode !== 'image' && viewerMode !== 'panorama' && viewerMode !== '3d') {
-      return false;
-    }
-
-    const direction = getViewerKeyboardNavigationDirection(event.key);
-    if (!direction) {
       return false;
     }
 
@@ -361,19 +340,11 @@ export class GlobalKeyboardController implements Disposable {
   private handleGlobalViewerKeyboardZoomKeyDown(event: KeyboardEvent): boolean {
     const direction = getViewerKeyboardZoomDirection(event);
     if (
-      event.defaultPrevented ||
       !direction ||
+      this.isViewerShortcutBlocked(event) ||
       isEditableKeyboardEvent(event) ||
-      this.callbacks.isExportImageDialogOpen() ||
-      this.callbacks.isExportImageBatchDialogOpen() ||
-      this.callbacks.isExportColormapDialogOpen() ||
-      this.callbacks.isFolderLoadDialogOpen() ||
-      this.callbacks.isSettingsDialogOpen() ||
-      this.callbacks.isMetadataDialogOpen() ||
-      this.callbacks.isScreenshotSelectionActive() ||
       this.callbacks.getOpenedImageCount() === 0 ||
-      this.callbacks.isWindowPreviewActive() ||
-      this.callbacks.hasOpenMenu()
+      this.callbacks.isWindowPreviewActive()
     ) {
       return false;
     }
@@ -515,6 +486,7 @@ export class GlobalKeyboardController implements Disposable {
     }
 
     if (
+      (target instanceof Element && target.closest('.viewer-pane-overlay, .viewer-pane-toolbar')) ||
       this.elements.imagePanelResizer.contains(target) ||
       this.elements.rightPanelResizer.contains(target) ||
       this.elements.bottomPanelResizer.contains(target) ||

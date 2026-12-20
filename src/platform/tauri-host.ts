@@ -83,6 +83,9 @@ interface NativeMenuState {
   window: {
     normal: NativeMenuItemState;
     fullscreenPreview: NativeMenuItemState;
+    singlePane: NativeMenuItemState;
+    splitVertical: NativeMenuItemState;
+    splitHorizontal: NativeMenuItemState;
   };
   gallery: NativeMenuItemState[];
 }
@@ -556,7 +559,11 @@ async function installNativeMenu(callbacks: DesktopCommandCallbacks, options: { 
     text: menuState.windowLabel,
     items: [
       await checkedCommandItem('windowPreviewNormal', menuState.window.normal),
-      await checkedCommandItem('windowPreviewFullscreen', menuState.window.fullscreenPreview)
+      await checkedCommandItem('windowPreviewFullscreen', menuState.window.fullscreenPreview),
+      await separator(),
+      commandItem('paneReset', menuState.window.singlePane),
+      commandItem('paneSplitVertical', menuState.window.splitVertical),
+      commandItem('paneSplitHorizontal', menuState.window.splitHorizontal)
     ]
   });
   const galleryMenu = await Submenu.new({
@@ -656,7 +663,10 @@ function readNativeMenuState(): NativeMenuState {
     },
     window: {
       normal: readButtonState('window-normal-menu-item', 'Normal'),
-      fullscreenPreview: readButtonState('window-full-screen-preview-menu-item', 'Full Screen Preview')
+      fullscreenPreview: readButtonState('window-full-screen-preview-menu-item', 'Full Screen Preview'),
+      singlePane: readButtonState('window-single-pane-menu-item', 'Single Pane'),
+      splitVertical: readButtonState('window-split-vertical-menu-item', 'Split Vertically'),
+      splitHorizontal: readButtonState('window-split-horizontal-menu-item', 'Split Horizontally')
     },
     gallery: readGalleryMenuState(document.getElementById('gallery-menu'))
   };
@@ -704,7 +714,7 @@ function readButtonState(id: string, fallbackText: string): NativeMenuItemState 
   const button = element instanceof HTMLButtonElement ? element : null;
   return {
     id,
-    text: readText(button, fallbackText),
+    text: readText(button?.querySelector(':scope.app-menu-item--with-shortcut > span:first-child') ?? button, fallbackText),
     enabled: button ? !button.disabled && !button.classList.contains('hidden') : true,
     checked: button?.getAttribute('aria-checked') === 'true'
   };

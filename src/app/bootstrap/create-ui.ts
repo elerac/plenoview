@@ -1,10 +1,14 @@
 import { createDefaultDisplayCacheBudgetPreference } from '../../display-cache';
 import { createAbortError } from '../../lifecycle';
 import { ViewerUi, type UiCallbacks } from '../../ui/viewer-ui';
-import { imageToScreen } from '../../interaction/image-geometry';
+import { resolveRulerFitInsets } from '../../ruler-layout';
+import { imageToScreen, isFitViewForViewport } from '../../interaction/image-geometry';
 import { getPanoramaProjectionDiameter } from '../../interaction/panorama-geometry';
 import { mergeRenderState } from '../../view-state';
 import { resolveDisplayImageSize } from '../../display-size';
+import { computeViewerPaneRects } from '../../viewer-pane-layout';
+import { createViewerRenderSnapshotSelector } from '../viewer-app-render';
+import { renderPaneSources } from '../viewer-app-render-effects';
 import { selectActiveSession } from '../viewer-app-selectors';
 import type { ViewerAppCore } from '../viewer-app-core';
 import type { DisplayController } from '../../controllers/display-controller';
@@ -85,6 +89,20 @@ export function createViewerUi({
       throw createAbortError('Active image changed before export finished.');
     }
     return run(actions);
+  };
+  // Refit a fitted image when the active viewport changes. Keep manual zoom and pan.
+  const changeLayout = (change: () => void) => {
+    const state = core.getState();
+    const source = selectActiveSession(state);
+    const view = state.sessionState;
+    const size = source && resolveDisplayImageSize(source.decoded.width, source.decoded.height, view.displaySelection);
+    const fitInsets = resolveRulerFitInsets(state.rulersVisible);
+    const fit = size && view.viewerMode === 'image' &&
+      isFitViewForViewport(view, getRenderer().getViewport(), size.width, size.height, fitInsets);
+    change();
+    if (fit && core.getState().sessionState === view && state.viewerPaneLayout !== core.getState().viewerPaneLayout) {
+      core.dispatch({ type: 'activeSessionFitToViewport', viewport: getRenderer().getViewport(), fitInsets });
+    }
   };
   const callbacks: UiCallbacks = {
     onOpenFileClick: () => {
@@ -229,11 +247,32 @@ export function createViewerUi({
     onViewerBackgroundChange: (background) => {
       core.dispatch({ type: 'viewerBackgroundSet', background });
     },
-    onViewerPaneSplit: (orientation) => {
-      core.dispatch({ type: 'viewerPaneSplit', orientation });
+    drawPaneSnapshot: (canvas, rect, phase) => {
+      const context = canvas.getContext('2d');
+      if (!context || isDisposed()) return false;
+      const renderer = getRenderer();
+      // Reuse the fresh buffer immediately after a swap. Before dispatch,
+      // redraw because WebGL discards the drawing buffer after presentation.
+      if (phase === 'redraw') {
+        const state = core.getState();
+        const { viewport } = renderer.getComparisonSize();
+        const panes = computeViewerPaneRects(state.viewerPaneLayout, viewport);
+        const { paneRenderSources } = createViewerRenderSnapshotSelector()(state);
+        if (paneRenderSources.length !== panes.length) return false;
+        renderPaneSources(renderer, getRenderCache(), panes, paneRenderSources);
+      }
+      context.scale(canvas.width / rect.width, canvas.height / rect.height);
+      context.translate(-rect.x, -rect.y);
+      renderer.drawComparisonFrame(context);
+      return true;
     },
-    onViewerPaneReset: () => {
-      core.dispatch({ type: 'viewerPaneReset' });
+    onViewerPaneAction: (action) => {
+      const change = () => core.dispatch({ type: 'viewerPaneAction', action });
+      if (action.kind === 'preset' || action.kind === 'maximize' || action.kind === 'close') changeLayout(change);
+      else change();
+    },
+    onViewerPaneSplit: (orientation) => {
+      changeLayout(() => core.dispatch({ type: 'viewerPaneSplit', orientation }));
     },
     onViewerPaneActivated: (path) => {
       core.dispatch({ type: 'viewerPaneActivated', path });

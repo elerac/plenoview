@@ -26,6 +26,7 @@ import { AppFullscreenController } from './app-fullscreen-controller';
 import { ChannelThumbnailStrip } from './channel-thumbnail-strip';
 import { CollapsibleSectionsController } from './collapsible-sections';
 import { ColormapPanel } from './colormap-panel';
+import { containTabFocus } from './dialog-backdrop';
 import { DragDropController } from './drag-drop';
 import type { ExportDialogs } from './export-dialogs';
 import { FolderLoadDialogController } from './folder-load-dialog';
@@ -129,6 +130,8 @@ import {
 import { TopBarTooltipController } from './top-bar-tooltip-controller';
 import { TopMenuController } from './top-menu-controller';
 import { ViewerBackgroundController } from './viewer-background-controller';
+import type { DrawPaneSnapshot } from './viewer-pane-drag-preview';
+import { ViewerPaneControls } from './viewer-pane-controls';
 import { ViewerStatePanel } from './viewer-state-panel';
 import { WindowPreviewController } from './window-preview-controller';
 import { syncSelectOptions } from './render-helpers';
@@ -151,9 +154,13 @@ import {
   computeViewerPaneRects,
   createSinglePaneLayout,
   findViewerPaneAtPoint,
+  getViewerPaneId,
   isSingleViewerPaneLayout,
   normalizeViewerPaneLayout,
   sameViewerPaneLayout,
+  type ViewerPaneAction,
+  type ViewerPaneDivider,
+  type ViewerPaneLabels,
   type ViewerPaneLayoutState,
   type ViewerPanePath,
   type ViewerPaneRenderInfo,
@@ -358,7 +365,8 @@ export interface UiCallbacks {
   onRulersVisibleChange: (enabled: boolean) => void;
   onViewerBackgroundChange: (background: ViewerBackgroundId) => void;
   onViewerPaneSplit: (orientation: ViewerPaneSplitOrientation) => void;
-  onViewerPaneReset: () => void;
+  onViewerPaneAction: (action: ViewerPaneAction) => void;
+  drawPaneSnapshot?: DrawPaneSnapshot;
   onViewerPaneActivated: (path: ViewerPanePath) => void;
   getScreenshotSelectionContext: () => ScreenshotSelectionContext;
   getScreenshotFitRect: () => ViewportRect | null;
@@ -459,6 +467,7 @@ export class ViewerUi implements Disposable {
   private activeSessionId: string | null = null;
   private exportTarget: ExportImageTarget | null = null;
   private screenshotSelection: ScreenshotSelectionState | null = null;
+  private screenshotReturnFocus: HTMLButtonElement | null = null;
   private lastScreenshotSelectionRegions: StoredScreenshotSelectionRegion[] | null = null;
   private lastScreenshotOutputSize: { width: number; height: number } | null = null;
   private lastScreenshotOutputScale = 1;
@@ -469,6 +478,7 @@ export class ViewerUi implements Disposable {
   private readonly expandedChannelStackKeysByScope = new Map<string, Set<string>>();
   private channelStackScopeKey = 'default';
   private channelThumbnailItems: ChannelThumbnailOptionItem[] = [];
+  private channelDropErrorTimer: number | undefined;
   private rgbGroupChannelNames: string[] = [];
   private currentChannelSelection: DisplaySelection | null = null;
   private stokesColormapOptions: Array<{ id: string; label: string }> = [];
@@ -493,6 +503,8 @@ export class ViewerUi implements Disposable {
   private imageLoadWorkers = getDefaultImageLoadWorkers();
   private rulersVisible = false;
   private viewerBackground: ViewerBackgroundId = DEFAULT_VIEWER_BACKGROUND_ID;
+  private readonly paneControls: ViewerPaneControls;
+  private paneSwapSource: HTMLButtonElement | null = null;
   private viewerPaneLayout: ViewerPaneLayoutState = createSinglePaneLayout();
   private viewerPaneRenderInfos: ViewerPaneRenderInfo[] = [];
   private readonly status: ViewerStatus;
@@ -504,6 +516,13 @@ export class ViewerUi implements Disposable {
     appFullscreenHost?: AppFullscreenHost
   ) {
     this.elements = resolveElements();
+    this.paneControls = new ViewerPaneControls(
+      this.elements,
+      action => this.callbacks.onViewerPaneAction(action),
+      path => this.callbacks.onViewerPaneActivated(path),
+      this.callbacks.drawPaneSnapshot
+    );
+    this.disposables.addDisposable(this.paneControls);
     const resolvedAppFullscreenHost = appFullscreenHost ?? (
       typeof document === 'undefined'
         ? unsupportedAppFullscreenHost
@@ -514,7 +533,15 @@ export class ViewerUi implements Disposable {
     });
     this.downloadProgressView = new DownloadProgressView(this.elements.viewerContainer);
     this.disposables.addDisposable(this.downloadProgressView);
+    const resolveDropFrame = (clientX: number, clientY: number): HTMLElement | null => {
+      if (this.isSingleViewerPane()) return null;
+      const pane = this.resolveViewerPaneAtClientPoint(clientX, clientY);
+      return this.elements.viewerPaneOverlay.querySelector<HTMLElement>(
+        `.viewer-pane-frame[data-pane-path="${pane.path.join('.')}"]`
+      );
+    };
     this.openedImagesPanel = new OpenedImagesPanel(this.elements, {
+      resolveDropFrame,
       onOpenedImageSelected: (sessionId) => {
         this.callbacks.onOpenedImageSelected(sessionId);
       },
@@ -554,6 +581,27 @@ export class ViewerUi implements Disposable {
       }
     });
     this.channelThumbnailStrip = new ChannelThumbnailStrip(this.elements, {
+      resolveDropFrame,
+      onChannelDroppedToPane: (value, clientX, clientY) => {
+        if (this.isSingleViewerPane()) return false;
+        const pane = this.resolveViewerPaneAtClientPoint(clientX, clientY);
+        if (pane.active) return false;
+
+        const label = this.channelThumbnailItems.find((item) => item.value === value)?.label;
+        // Activation synchronously switches the inspector to the target session.
+        // Look up the new layer's mapping, even when its RGB stack is collapsed.
+        this.callbacks.onViewerPaneActivated(pane.path);
+        const item = this.channelThumbnailItems.find((entry) => entry.value === value);
+        if (item) {
+          this.revealChannelSelection(item.selection);
+          this.handleChannelViewValueChange(item.value);
+        } else {
+          const message = `This image has no ${label ?? value} channel in its current layer.`;
+          this.setError(message);
+          this.channelDropErrorTimer = window.setTimeout(() => this.setError(null), 3500);
+        }
+        return true;
+      },
       onChannelViewChange: (value) => {
         this.handleChannelViewValueChange(value);
       },
@@ -659,6 +707,9 @@ export class ViewerUi implements Disposable {
       closeExportImageBatchDialog: (restoreFocus) => {
         this.pendingExportDialog = null;
         this.exportDialogs?.batch.close(restoreFocus);
+        if (restoreFocus && this.screenshotSelection) {
+          this.elements.screenshotSelectionExportBatchButton.focus();
+        }
       },
       isExportColormapDialogOpen: () => this.pendingExportDialog?.kind === 'colormap' || Boolean(this.exportDialogs?.colormap.isOpen()),
       isExportColormapDialogBusy: () => Boolean(this.exportDialogs?.colormap.isBusy()),
@@ -686,13 +737,20 @@ export class ViewerUi implements Disposable {
       setWindowPreviewEnabled: (enabled) => {
         void this.windowPreviewController.setEnabled(enabled);
       },
-      hasOpenMenu: () => this.topMenuController.hasOpenMenu(),
+      hasOpenMenu: () => this.topMenuController.hasOpenMenu() || this.isViewerContextMenuOpen(),
       openExportImageDialog: () => {
         this.openExportImageDialog();
       },
       getViewerMode: () => this.viewerMode,
       getOpenedImageCount: () => this.openedImageCount,
+      restoreMaximizedPane: () => {
+        const layout = this.viewerPaneLayout;
+        if (!layout.maximized || this.isViewerLoadBlocked || this.status.measuring) return false;
+        this.callbacks.onViewerPaneAction({ kind: 'maximize', id: getViewerPaneId(layout, layout.activePanePath) });
+        return true;
+      },
       onViewerPaneSplit: (orientation) => {
+        this.paneControls.setPairDirection(orientation);
         this.callbacks.onViewerPaneSplit(orientation);
       },
       onViewerKeyboardNavigationInputChange: (input) => {
@@ -845,6 +903,7 @@ export class ViewerUi implements Disposable {
     this.topMenuController.closeAll(false);
     this.dragDropController.showOverlay(false);
     this.elements.appShell.classList.remove('is-window-preview');
+    window.clearTimeout(this.channelDropErrorTimer);
     this.disposed = true;
     this.disposables.dispose();
   }
@@ -854,6 +913,8 @@ export class ViewerUi implements Disposable {
       return;
     }
 
+    window.clearTimeout(this.channelDropErrorTimer);
+    this.channelDropErrorTimer = undefined;
     if (!message) {
       this.elements.errorBanner.classList.add('hidden');
       this.elements.errorBanner.textContent = '';
@@ -884,6 +945,7 @@ export class ViewerUi implements Disposable {
     const wasLoading = this.isLoading;
     this.isLoading = loading;
     this.isViewerLoadBlocked = viewerBlocked;
+    this.paneControls.setBlocked(viewerBlocked || this.isScreenshotSelectionActive());
     if (viewerBlocked) {
       this.clearViewerKeyboardNavigationInput();
       this.hideScreenshotSelection();
@@ -1074,6 +1136,10 @@ export class ViewerUi implements Disposable {
     }
   }
 
+  setViewerPaneLabels(labels: ViewerPaneLabels): void {
+    if (!this.disposed) this.paneControls.setLabels(labels);
+  }
+
   setViewerPaneLayout(layout: ViewerPaneLayoutState): void {
     if (this.disposed) {
       return;
@@ -1085,11 +1151,12 @@ export class ViewerUi implements Disposable {
       return;
     }
 
+    if (this.paneSwapSource) this.closeViewerContextMenu();
     this.viewerPaneLayout = {
       ...nextLayout,
       activePanePath: [...nextLayout.activePanePath]
     };
-    if (!this.isSingleViewerPane()) {
+    if (!this.hasOneVisiblePane()) {
       this.hideScreenshotSelection();
     }
     this.refreshViewerPaneLayout();
@@ -1623,6 +1690,9 @@ export class ViewerUi implements Disposable {
 
     this.pendingExportDialog = null;
     this.screenshotSelection = null;
+    this.paneControls.setBlocked(this.isViewerLoadBlocked);
+    this.screenshotReturnFocus?.focus({ preventScroll: true });
+    this.screenshotReturnFocus = null;
     this.screenshotSelectionResizeActive = false;
     this.screenshotSelectionSquareSnapped = false;
     this.screenshotSelectionSnapGuide = createEmptySnapGuide();
@@ -2028,7 +2098,7 @@ export class ViewerUi implements Disposable {
         }
         return;
       case 'paneReset':
-        this.resetViewerPanesFromAction();
+        this.showSinglePaneFromAction();
         return;
       case 'paneSplitVertical':
         this.splitViewerPaneFromAction('vertical');
@@ -2103,14 +2173,26 @@ export class ViewerUi implements Disposable {
     renderLoadingOverlayPhase(this.elements, phase);
   }
 
-  private startScreenshotSelectionFromAction(): void {
-    if (this.elements.exportScreenshotButton.disabled || !this.isSingleViewerPane()) {
+  private startScreenshotSelectionFromAction(returnFocus = this.elements.fileMenuButton): void {
+    if (this.elements.exportScreenshotButton.disabled) {
       return;
     }
 
     this.clearViewerKeyboardNavigationInput();
     this.topMenuController.closeAll();
+    if (!this.hasOneVisiblePane()) {
+      this.closeViewerContextMenu();
+      void this.showExportDialog('image', (dialogs) => dialogs.image.openDialog({
+        kind: 'comparison',
+        filename: 'comparison.png'
+      }, returnFocus));
+      return;
+    }
     this.startScreenshotSelection();
+    if (this.screenshotSelection) {
+      this.screenshotReturnFocus = returnFocus;
+      this.elements.screenshotSelectionFitButton.focus({ preventScroll: true });
+    }
   }
 
   private startScreenshotSelection(): void {
@@ -2119,7 +2201,7 @@ export class ViewerUi implements Disposable {
       this.openedImageCount === 0 ||
       this.isViewerLoadBlocked ||
       this.isDisplayBusy ||
-      !this.isSingleViewerPane()
+      !this.hasOneVisiblePane()
     ) {
       return;
     }
@@ -2169,6 +2251,8 @@ export class ViewerUi implements Disposable {
     this.closeExportDialogs();
     this.topMenuController.closeAll(false);
     this.elements.screenshotSelectionOverlay.classList.remove('hidden');
+    this.status.setSelecting(false);
+    this.paneControls.setBlocked(true);
     this.elements.appShell.classList.add('is-screenshot-selecting');
     this.elements.viewerContainer.classList.add('is-screenshot-selecting');
     this.renderScreenshotSelectionOverlay();
@@ -2494,7 +2578,10 @@ export class ViewerUi implements Disposable {
     const controlsY = belowY + controlsHeight <= viewport.height
       ? belowY
       : Math.max(8, activeRegion.rect.y - controlsHeight - 8);
-    setBoxStyle(this.elements.screenshotSelectionControls, controlsX, controlsY, controlsWidth, controlsHeight);
+    setPositionStyle(this.elements.screenshotSelectionControls, controlsX, controlsY);
+    if (renderedRegions.length <= 1 && document.activeElement === this.elements.screenshotSelectionDeleteButton) {
+      this.elements.screenshotSelectionFitButton.focus({ preventScroll: true });
+    }
     this.elements.screenshotSelectionDeleteButton.disabled = renderedRegions.length <= 1;
     this.renderScreenshotSelectionCursor();
   }
@@ -2843,30 +2930,17 @@ export class ViewerUi implements Disposable {
   }
 
   private refreshViewerPaneLayout(viewport: ViewportInfo = this.readViewerViewport()): void {
-    this.viewerPaneRenderInfos = computeViewerPaneRects(this.viewerPaneLayout, viewport);
-    this.renderViewerPaneOverlay();
-  }
-
-  private renderViewerPaneOverlay(): void {
-    if (this.isSingleViewerPane()) {
-      this.elements.viewerPaneOverlay.replaceChildren();
-      return;
-    }
-
-    const fragment = document.createDocumentFragment();
-    for (const pane of this.viewerPaneRenderInfos) {
-      const frame = document.createElement('div');
-      frame.className = 'viewer-pane-frame';
-      frame.classList.toggle('is-active', pane.active);
-      frame.dataset.panePath = pane.path.join('.');
-      setBoxStyle(frame, pane.rect.x, pane.rect.y, pane.rect.width, pane.rect.height);
-      fragment.append(frame);
-    }
-    this.elements.viewerPaneOverlay.replaceChildren(fragment);
+    const dividers: ViewerPaneDivider[] = [];
+    this.viewerPaneRenderInfos = computeViewerPaneRects(this.viewerPaneLayout, viewport, dividers);
+    this.paneControls.render(this.viewerPaneLayout, this.viewerPaneRenderInfos, dividers);
   }
 
   private isSingleViewerPane(): boolean {
     return isSingleViewerPaneLayout(this.viewerPaneLayout);
+  }
+
+  private hasOneVisiblePane(): boolean {
+    return this.viewerPaneLayout.maximized || this.viewerPaneLayout.root.type === 'leaf';
   }
 
   private updateImageActions(): void {
@@ -2884,11 +2958,16 @@ export class ViewerUi implements Disposable {
 
     const hasExportTarget = this.exportTarget !== null;
     const screenshotDisabledByDisplayBusy = !this.isLoading && this.isDisplayBusy && hasExportTarget;
-    const screenshotDisabledBySplitPane = !this.isSingleViewerPane();
+    const screenshotTooltip = this.hasOneVisiblePane() ? 'Export screenshot' : 'Export all panes as one PNG';
+    if (this.elements.appScreenshotButton.dataset.tooltip !== screenshotTooltip) {
+      this.elements.appScreenshotButton.dataset.tooltip = screenshotTooltip;
+      this.elements.appScreenshotButton.setAttribute('aria-label',
+        this.hasOneVisiblePane() ? 'Export Screenshot...' : 'Export Comparison Screenshot...');
+    }
 
     this.elements.exportImageButton.disabled = this.isLoading || this.isDisplayBusy || !hasExportTarget;
     this.elements.exportScreenshotButton.disabled =
-      this.isLoading || this.isDisplayBusy || screenshotDisabledBySplitPane || !hasExportTarget;
+      this.isLoading || this.isDisplayBusy || !hasExportTarget;
     this.elements.appScreenshotButton.disabled = this.elements.exportScreenshotButton.disabled;
     this.elements.appScreenshotButton.classList.toggle('is-display-busy-disabled', screenshotDisabledByDisplayBusy);
     if (screenshotDisabledByDisplayBusy) {
@@ -2987,7 +3066,9 @@ export class ViewerUi implements Disposable {
     const splitDisabled = this.isViewerLoadBlocked || this.openedImageCount === 0;
     this.elements.windowSplitVerticalMenuItem.disabled = splitDisabled;
     this.elements.windowSplitHorizontalMenuItem.disabled = splitDisabled;
-    this.elements.windowSinglePaneMenuItem.disabled = this.isViewerLoadBlocked || this.isSingleViewerPane();
+    this.elements.windowSinglePaneMenuItem.disabled = this.isViewerLoadBlocked || this.hasOneVisiblePane();
+    this.elements.viewerCompareButton.classList.toggle('hidden', !this.isSingleViewerPane() || this.openedImageCount === 0);
+    this.elements.viewerCompareButton.disabled = splitDisabled;
     this.notifyDesktopCommandStateChanged();
   }
 
@@ -3003,14 +3084,14 @@ export class ViewerUi implements Disposable {
     this.elements.appAutoFitImageButton.disabled = this.viewerMode !== 'image';
   }
 
-  private resetViewerPanesFromAction(): void {
+  private showSinglePaneFromAction(): void {
     if (this.elements.windowSinglePaneMenuItem.disabled) {
       return;
     }
 
     this.clearViewerKeyboardNavigationInput();
     this.topMenuController.closeAll();
-    this.callbacks.onViewerPaneReset();
+    this.callbacks.onViewerPaneAction({ kind: 'preset', preset: 'single' });
   }
 
   private splitViewerPaneFromAction(orientation: ViewerPaneSplitOrientation): void {
@@ -3023,6 +3104,7 @@ export class ViewerUi implements Disposable {
 
     this.clearViewerKeyboardNavigationInput();
     this.topMenuController.closeAll();
+    this.paneControls.setPairDirection(orientation);
     this.callbacks.onViewerPaneSplit(orientation);
   }
 
@@ -3046,10 +3128,26 @@ export class ViewerUi implements Disposable {
       capture: true
     });
     this.disposables.addEventListener(document, 'click', this.onViewerContextMenuDocumentClick);
-    this.disposables.addEventListener(document, 'keydown', this.onViewerContextMenuKeyDown);
+    this.disposables.addEventListener(document, 'pointerdown', this.onViewerContextMenuDocumentClick, true);
+    this.disposables.addEventListener(window, 'blur', () => this.closeViewerContextMenu());
+    this.disposables.addEventListener(window, 'resize', () => this.closeViewerContextMenu());
+    this.disposables.addEventListener(document, 'keydown', this.onViewerContextMenuKeyDown, { capture: true });
 
     this.disposables.addEventListener(this.elements.viewerContainer, 'contextmenu', this.onViewerContextMenu);
     this.disposables.addEventListener(this.elements.viewerContextMenu, 'click', this.onViewerContextCopyImageClick);
+    this.disposables.addEventListener(this.elements.viewerPaneOverlay, 'keydown', event => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) this.openPaneSwapMenu(event);
+    });
+    this.disposables.addEventListener(this.elements.viewerPaneSwapMenu, 'click', event => {
+      const source = this.paneSwapSource;
+      const firstId = source?.closest<HTMLElement>('.viewer-pane-frame')?.dataset.paneId;
+      const secondId = event.target instanceof Element
+        ? event.target.closest<HTMLButtonElement>('[data-swap-with]')?.dataset.swapWith : null;
+      if (!source || !firstId || !secondId) return;
+      this.closeViewerContextMenu();
+      this.paneControls.swap(firstId, secondId);
+      source.focus({ preventScroll: true });
+    });
 
     this.disposables.addEventListener(this.elements.viewerOpenFile, 'click', () => {
       this.elements.openFileButton.click();
@@ -3094,7 +3192,7 @@ export class ViewerUi implements Disposable {
     });
 
     this.disposables.addEventListener(this.elements.appScreenshotButton, 'click', () => {
-      this.startScreenshotSelectionFromAction();
+      this.startScreenshotSelectionFromAction(this.elements.appScreenshotButton);
     });
 
     this.disposables.addEventListener(this.elements.appAutoFitImageButton, 'mousedown', (event) => {
@@ -3337,7 +3435,15 @@ export class ViewerUi implements Disposable {
     });
 
     this.disposables.addEventListener(this.elements.windowSinglePaneMenuItem, 'click', () => {
-      this.resetViewerPanesFromAction();
+      this.showSinglePaneFromAction();
+    });
+    this.disposables.addEventListener(this.elements.viewerCompareButton, 'click', () => {
+      if (!this.isSingleViewerPane() || this.elements.viewerCompareButton.disabled) return;
+      this.clearViewerKeyboardNavigationInput();
+      this.paneControls.setPairDirection(null);
+      const { width, height } = this.readViewerViewport();
+      this.callbacks.onViewerPaneAction({ kind: 'preset', preset: width >= height ? '2' : 'stacked' });
+      this.elements.viewerContainer.focus({ preventScroll: true });
     });
 
     this.disposables.addEventListener(this.elements.windowSplitVerticalMenuItem, 'click', () => {
@@ -3497,15 +3603,59 @@ export class ViewerUi implements Disposable {
     this.blockScreenshotSelectionEvent(event);
   };
 
+  private openPaneSwapMenu(event: MouseEvent | KeyboardEvent): void {
+    const source = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-action=activate]') : null;
+    const id = source?.closest<HTMLElement>('.viewer-pane-frame')?.dataset.paneId;
+    if (!source || !id || this.hasOneVisiblePane() || !this.canOpenViewerContextMenu()) return;
+    event.preventDefault();
+    this.closeViewerContextMenu();
+    const menu = this.elements.viewerPaneSwapMenu;
+    this.paneSwapSource = source;
+    source.setAttribute('aria-expanded', 'true');
+    menu.setAttribute('aria-label', 'Swap pane ' + id);
+    // Follow the visible layout order, even after previous swaps have moved the frames.
+    for (const pane of this.viewerPaneRenderInfos) {
+      const other = getViewerPaneId(this.viewerPaneLayout, pane.path);
+      if (other === id) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'app-menu-item';
+      button.setAttribute('role', 'menuitem');
+      button.dataset.swapWith = other;
+      button.textContent = 'Swap ' + id + ' with ' + other;
+      const label = document.createElement('span');
+      label.textContent = this.paneControls.getPaneSummary(other);
+      button.append(label);
+      menu.append(button);
+    }
+    const anchor = source.getBoundingClientRect();
+    this.showViewerContextMenu(menu, anchor.left, anchor.bottom + 4);
+  }
+
   private readonly onViewerContextMenu = (event: MouseEvent): void => {
+    if (event.target instanceof Element && event.target.closest('.viewer-pane-overlay')) {
+      this.openPaneSwapMenu(event);
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest('.viewer-actions, .viewer-context-menu')) return;
     if (!this.canOpenViewerContextMenu()) {
       this.closeViewerContextMenu();
       return;
     }
 
     event.preventDefault();
-    this.openViewerContextMenu(event);
+    if (!this.isSingleViewerPane()) {
+      const pane = this.resolveViewerPaneAtClientPoint(event.clientX, event.clientY);
+      if (!pane.active) this.callbacks.onViewerPaneActivated(pane.path);
+    }
+    this.closeViewerContextMenu();
+    this.updateViewerContextCopyImageLabels();
+    this.showViewerContextMenu(this.elements.viewerContextMenu, event.clientX, event.clientY);
   };
+
+  private get activeContextMenu(): HTMLDivElement {
+    return this.paneSwapSource ? this.elements.viewerPaneSwapMenu : this.elements.viewerContextMenu;
+  }
 
   private readonly onViewerContextMenuDocumentClick = (event: MouseEvent): void => {
     if (!this.isViewerContextMenuOpen()) {
@@ -3513,20 +3663,29 @@ export class ViewerUi implements Disposable {
     }
 
     const target = event.target;
-    if (target instanceof Node && this.elements.viewerContextMenu.contains(target)) {
-      return;
-    }
+    if (target instanceof Node && this.activeContextMenu.contains(target)) return;
+    // A touch release may synthesize a click after a long press opened the menu.
+    if (event.type === 'click' && target instanceof Node && this.paneSwapSource?.contains(target)) return;
 
     this.closeViewerContextMenu();
   };
 
   private readonly onViewerContextMenuKeyDown = (event: KeyboardEvent): void => {
-    if (!this.isViewerContextMenuOpen() || event.key !== 'Escape') {
+    if (!this.isViewerContextMenuOpen()) return;
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault();
+      const returnFocus = this.paneSwapSource ?? this.elements.viewerContainer;
+      this.closeViewerContextMenu();
+      returnFocus.focus({ preventScroll: true });
       return;
     }
-
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    this.closeViewerContextMenu();
+    const items = Array.from(this.activeContextMenu.querySelectorAll<HTMLButtonElement>('button:enabled'));
+    const current = items.findIndex((item) => item === document.activeElement);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+      : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+    items[next]?.focus();
   };
 
   private readonly onViewerContextCopyImageClick = (event: MouseEvent): void => {
@@ -3557,23 +3716,21 @@ export class ViewerUi implements Disposable {
     );
   }
 
-  private openViewerContextMenu(event: MouseEvent): void {
+  private showViewerContextMenu(menu: HTMLDivElement, clientX: number, clientY: number): void {
     this.clearViewerKeyboardNavigationInput();
     this.topMenuController.closeAll(false);
 
     const viewerRect = readElementClientRect(this.elements.viewerContainer);
-    const menu = this.elements.viewerContextMenu;
-    this.updateViewerContextCopyImageLabels();
     menu.classList.remove('hidden');
-    this.alignViewerContextCopyImageSizes();
+    if (menu === this.elements.viewerContextMenu) this.alignViewerContextCopyImageSizes();
 
     const menuRect = menu.getBoundingClientRect();
     const menuWidth = menuRect.width || menu.offsetWidth;
     const menuHeight = menuRect.height || menu.offsetHeight;
-    const left = clamp(event.clientX - viewerRect.left, 0, Math.max(0, viewerRect.width - menuWidth));
-    const top = clamp(event.clientY - viewerRect.top, 0, Math.max(0, viewerRect.height - menuHeight));
+    const left = clamp(clientX - viewerRect.left, 0, Math.max(0, viewerRect.width - menuWidth));
+    const top = clamp(clientY - viewerRect.top, 0, Math.max(0, viewerRect.height - menuHeight));
     setPositionStyle(menu, left, top);
-    this.elements.viewerContextCopyImageButton.focus();
+    menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
   }
 
   private updateViewerContextCopyImageLabels(): void {
@@ -3615,11 +3772,16 @@ export class ViewerUi implements Disposable {
   }
 
   private closeViewerContextMenu(): void {
-    this.elements.viewerContextMenu.classList.add('hidden');
+    this.activeContextMenu.classList.add('hidden');
+    if (this.paneSwapSource) {
+      this.paneSwapSource.removeAttribute('aria-expanded');
+      this.paneSwapSource = null;
+      this.elements.viewerPaneSwapMenu.replaceChildren();
+    }
   }
 
   private isViewerContextMenuOpen(): boolean {
-    return !this.elements.viewerContextMenu.classList.contains('hidden');
+    return !this.activeContextMenu.classList.contains('hidden');
   }
 
   private copyImageToClipboardFromContextMenu(scale: CopyImageScale = 1): void {
@@ -3633,8 +3795,39 @@ export class ViewerUi implements Disposable {
   }
 
   private readonly onScreenshotSelectionKeyboardGuard = (event: KeyboardEvent): void => {
-    if (!this.screenshotSelection || event.key === 'Escape') {
+    if (event.key === 'Tab') {
+      const dialog = this.elements.appShell.querySelector<HTMLElement>('.app-dialog-backdrop:not(.hidden)');
+      if (dialog) {
+        containTabFocus(event, dialog);
+        return;
+      }
+      if (this.screenshotSelection) {
+        containTabFocus(event, this.elements.screenshotSelectionControls);
+        return;
+      }
+    }
+
+    if (!this.screenshotSelection || event.key === 'Escape' ||
+        this.exportDialogs?.image.isOpen() || this.exportDialogs?.batch.isOpen()) {
       return;
+    }
+
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && !isTextEntryTarget(event.target)) {
+      const { regions, activeRegionId } = this.screenshotSelection;
+      if (event.key === 'PageUp' || event.key === 'PageDown') {
+        event.preventDefault();
+        const current = regions.findIndex((region) => region.id === activeRegionId);
+        const delta = event.key === 'PageDown' ? 1 : -1;
+        this.setScreenshotSelectionActiveRegion(regions[(current + delta + regions.length) % regions.length].id);
+        return;
+      }
+      const dx = Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft');
+      const dy = Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp');
+      if (dx || dy) {
+        event.preventDefault();
+        this.adjustScreenshotRegion(dx, dy, event.shiftKey);
+        return;
+      }
     }
 
     if ((event.key === 'Delete' || event.key === 'Backspace') && !isTextEntryTarget(event.target)) {
@@ -3650,6 +3843,35 @@ export class ViewerUi implements Disposable {
 
     this.blockScreenshotSelectionEvent(event);
   };
+
+  private adjustScreenshotRegion(dx: number, dy: number, resize: boolean): void {
+    const region = this.getActiveScreenshotRegion();
+    if (!region || !this.screenshotSelection) return;
+
+    const context = this.callbacks.getScreenshotSelectionContext();
+    const viewport = this.readViewerViewport();
+    // Adjust image crops in source pixels to avoid rounding through a fractional zoom.
+    const bounds = region.coordinateSpace === 'image' ? context.imageSize : viewport;
+    const rect = region.coordinateSpace === 'image'
+      ? region.imageRect
+      : this.materializeStoredScreenshotSelectionRegion(region, viewport, context);
+    if (!rect || !bounds) return;
+    const next = resize
+      ? { ...rect, width: Math.min(bounds.width - rect.x, rect.width + dx),
+          height: Math.min(bounds.height - rect.y, rect.height + dy) }
+      : { ...rect, x: rect.x + dx, y: rect.y + dy };
+    if (region.coordinateSpace !== 'image') {
+      this.setScreenshotSelectionRect(next);
+      return;
+    }
+    const imageRect = clampScreenshotSelectionImageRect(next, bounds);
+    if (!sameSize(imageRect, rect)) this.lastScreenshotOutputSize = null;
+    this.screenshotSelection.regions = this.screenshotSelection.regions.map((item) =>
+      item.id === region.id ? { ...region, imageRect } : item
+    );
+    this.rememberScreenshotSelectionRegions();
+    this.renderScreenshotSelectionOverlay();
+  }
 
   private isAllowedScreenshotSelectionTarget(target: EventTarget | null): boolean {
     if (!(target instanceof Node)) {

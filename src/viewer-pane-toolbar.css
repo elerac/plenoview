@@ -1,0 +1,291 @@
+.viewer-pane-toolbar,
+.pane-layout-group,
+.pane-sync-group,
+.pane-layout-settings,
+.viewer-pane-toolbar :is(button, label) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.viewer-pane-toolbar {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--panel-radius);
+  background: var(--panel-surface);
+  color: var(--text);
+  font: 500 var(--type-label-size)/var(--type-label-line-height) var(--font-ui);
+}
+
+.viewer-pane-toolbar [hidden] {
+  display: none;
+}
+
+.pane-layout-group,
+.pane-sync-group {
+  position: relative;
+  gap: 2px;
+}
+
+.pane-sync-group {
+  padding-left: 6px;
+  border-left: 1px solid var(--control-border);
+}
+
+.viewer-pane-toolbar button {
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  padding: 4px 9px;
+  min-height: 30px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.viewer-pane-toolbar button[aria-expanded] {
+  min-width: 30px;
+  padding-inline: 6px;
+}
+
+.viewer-pane-toolbar button:is(:hover, [aria-expanded=true]):enabled {
+  background: var(--control-surface);
+  border-color: var(--control-border);
+}
+
+.viewer-pane-toolbar button:is([aria-pressed=true], .is-current):enabled {
+  border-color: color-mix(in srgb, var(--accent) 66%, var(--bg));
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+}
+
+.viewer-pane-toolbar button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.viewer-pane-toolbar :is(button, input, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.viewer-pane-toolbar svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.pane-active-file {
+  margin-inline: auto 6px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-diagram {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 2px;
+  width: 21px;
+  height: 15px;
+}
+
+.pane-diagram:is([data-layout=single], [data-layout=stacked]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pane-diagram[data-layout="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pane-diagram[data-layout="1+2"] i:first-child {
+  grid-row: span 2;
+}
+
+.pane-diagram i {
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.pane-options {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(380px, 100vw - 28px);
+  max-height: min(70dvh, 100dvh - 92px);
+  padding: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--control-border);
+  border-radius: var(--panel-radius);
+  background: var(--popover-surface);
+  box-shadow: var(--popover-shadow);
+  backdrop-filter: var(--popover-backdrop-filter);
+  -webkit-backdrop-filter: var(--popover-backdrop-filter);
+}
+
+#viewer-pane-sync-settings {
+  right: 0;
+  left: auto;
+  width: min(270px, 100vw - 28px);
+}
+
+.pane-options label {
+  gap: 9px;
+  min-height: 34px;
+  cursor: pointer;
+}
+
+.pane-options input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pane-options select {
+  margin-left: auto;
+  min-height: 28px;
+  font: inherit;
+}
+
+.pane-options p {
+  margin: 8px 0 0;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+.pane-layout-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pane-layout-choices button,
+.pane-layout-settings button,
+.pane-recall button {
+  background: var(--panel-tab-surface);
+  border-color: var(--control-border);
+}
+
+.pane-layout-choices button {
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 7px;
+}
+
+.pane-layout-choices .pane-diagram {
+  width: 56px;
+  height: 38px;
+}
+
+.pane-layout-choices i {
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--text-dim) 36%, var(--bg));
+  color: var(--text);
+  font: 600 var(--type-caption-size)/var(--type-caption-line-height) var(--font-ui);
+  border-radius: 2px;
+}
+
+.pane-layout-choices i.is-active {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.pane-layout-settings,
+.pane-recall,
+#viewer-pane-sync-settings p {
+  border-top: 1px solid var(--panel-border);
+  padding-top: 8px;
+  margin-top: 8px;
+}
+
+.pane-layout-settings {
+  justify-content: space-between;
+}
+
+.pane-recall button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-top: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pane-sync-short {
+  display: none;
+}
+
+@media (max-width: 660px) {
+  .viewer-pane-toolbar {
+    justify-content: space-between;
+    gap: 2px;
+    padding-inline: 3px;
+  }
+  .pane-active-file {
+    display: none;
+  }
+  .viewer-pane-toolbar button {
+    padding-inline: 5px;
+  }
+}
+
+@media (pointer: coarse), (max-width: 540px) {
+  .viewer-pane-toolbar :is(button, button[aria-expanded], label) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (max-width: 540px) {
+  .pane-count {
+    display: none;
+  }
+  .pane-sync-group {
+    padding-left: 0;
+    border: 0;
+  }
+  .pane-layout-choices button {
+    gap: 5px;
+    font-size: var(--type-caption-size);
+  }
+  .pane-layout-choices .pane-diagram {
+    width: 45px;
+  }
+}
+
+@media (max-width: 410px) {
+  .pane-sync-label,
+  .pane-sync-group [data-action=sync] svg {
+    display: none;
+  }
+  .pane-sync-short {
+    display: inline;
+  }
+  .pane-sync-group,
+  .pane-layout-group {
+    gap: 0;
+  }
+  .viewer-pane-toolbar button {
+    font-size: var(--type-caption-size);
+    gap: 3px;
+    padding-inline: 2px;
+  }
+}

@@ -406,6 +406,13 @@ describe('tauri host', () => {
     const panoramaMenu = findMenuItem(findCreatedSubmenuOptions('View'), 'Panorama viewer');
     runMenuAction(findMenuItem(panoramaMenu, 'Maximum SPP…'));
     expect(onCommand).toHaveBeenCalledWith('pathTracingMaxSamples');
+    const windowMenu = findCreatedSubmenuOptions('Window');
+    runMenuAction(findMenuItem(windowMenu, 'Split Vertically'));
+    expect(onCommand).toHaveBeenLastCalledWith('paneSplitVertical');
+    runMenuAction(findMenuItem(windowMenu, 'Split Horizontally'));
+    expect(onCommand).toHaveBeenLastCalledWith('paneSplitHorizontal');
+    runMenuAction(findMenuItem(windowMenu, 'Single Pane'));
+    expect(onCommand).toHaveBeenLastCalledWith('paneReset');
     expect(setAsAppMenuMock).toHaveBeenCalledTimes(1);
   });
 
@@ -451,14 +458,9 @@ describe('tauri host', () => {
       'Environment lighting (path tracing)',
       'Maximum SPP…'
     ]);
-    expect(nativeWindowMenuItemLabels).toEqual(['Normal', 'Full Screen Preview']);
-    expect(nativeWindowMenuItemLabels).not.toEqual(expect.arrayContaining([
-      'Single Pane',
-      'Split Vertically',
-      'Split Horizontally',
-      'Toggle App Fullscreen',
-      'Minimize'
-    ]));
+    expect(nativeWindowMenuItemLabels).toEqual([
+      'Normal', 'Full Screen Preview', 'Single Pane', 'Split Vertically', 'Split Horizontally'
+    ]);
     expect(nativeGalleryMenuItemLabels).toEqual([
       'cbox_rgb.exr',
       'Beachball',

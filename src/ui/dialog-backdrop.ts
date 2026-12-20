@@ -35,3 +35,22 @@ export function bindDialogBackdropDismiss(
     }
   };
 }
+
+// Preserve native tab order inside a dialog. Only intercept Tab when focus would
+// leave it, including when the previous control was removed or disabled.
+export function containTabFocus(event: KeyboardEvent, container: HTMLElement): void {
+  const candidates = container.querySelectorAll<HTMLElement>(
+    'button, input, select, textarea, a[href], [tabindex]'
+  );
+  const controls = Array.from(candidates).filter((control) =>
+    control.tabIndex >= 0 &&
+    !control.matches(':disabled') &&
+    !control.closest('[hidden], .hidden, [inert]') &&
+    control.checkVisibility?.({ visibilityProperty: true }) !== false
+  );
+  const activeIndex = controls.findIndex((control) => control === document.activeElement);
+  if (activeIndex < 0 || activeIndex === (event.shiftKey ? 0 : controls.length - 1)) {
+    event.preventDefault();
+    (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+  }
+}
