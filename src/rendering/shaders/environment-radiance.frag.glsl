@@ -1,6 +1,8 @@
 void main() {
-  DisplaySample displaySample = readDisplaySample(ivec2(gl_FragCoord.xy));
-  // Invalid Stokes components must not poison neighboring mip texels. Keep HDR
-  // values linear: exposure, display gamma, palettes, and warnings happen later.
-  outColor = vec4(sanitizeDisplayColor(displaySample.linear), displaySample.alpha);
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  DisplaySample displaySample = readDisplaySample(pixel);
+  // Lighting reads linear RGB only. Use the spare alpha channel for the leaf
+  // weight so the hierarchy needs no additional full-resolution texture.
+  vec3 radiance = sanitizeDisplayColor(displaySample.linear);
+  outColor = vec4(radiance, environmentPixelMass(pixel, ivec2(uImageSize), radiance));
 }

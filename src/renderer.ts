@@ -16,15 +16,7 @@ import type { ChannelRecognitionNameRules } from './channel-recognition-name-rul
 import type { DecodedLayer, ViewerRenderState, ViewerState, ViewportInfo } from './types';
 import type { ViewerPaneRenderInfo } from './viewer-pane-layout';
 import type { ReadExportPixelsArgs } from './rendering/gl-image-renderer';
-import {
-  computeEnvironmentMapImportanceSampling,
-  resolvePanoramaDisplayMode,
-  type EnvironmentImportanceSamplingTable
-} from './panorama-lighting';
-
-interface CachedEnvironmentLighting {
-  importanceSampling: EnvironmentImportanceSamplingTable;
-}
+import { resolvePanoramaDisplayMode } from './panorama-lighting';
 
 export class WebGlExrRenderer implements Disposable {
   private readonly imageRenderer: GlImageRenderer;
@@ -33,7 +25,6 @@ export class WebGlExrRenderer implements Disposable {
   private readonly rulerOverlayRenderer: RulerOverlayRenderer;
   private rulersVisible = false;
   private panes: ViewerPaneRenderInfo[] = [];
-  private readonly environmentLightingCache = new Map<string, CachedEnvironmentLighting>();
   private disposed = false;
 
   constructor(
@@ -132,29 +123,6 @@ export class WebGlExrRenderer implements Disposable {
       binding,
       textureRevisionKey
     );
-    const environmentCacheKey = buildEnvironmentLightingCacheKey(
-      sessionId,
-      layerIndex,
-      textureRevisionKey
-    );
-    let environmentLighting = this.environmentLightingCache.get(environmentCacheKey);
-    if (!environmentLighting) {
-      const environmentSource = {
-        layer,
-        sourceWidth: width,
-        sourceHeight: height,
-        selection,
-        visualizationMode,
-        maskInvalidStokesVectors,
-        spectralRgbGroupingEnabled,
-        channelRecognitionNameRules
-      };
-      environmentLighting = {
-        importanceSampling: computeEnvironmentMapImportanceSampling(environmentSource)
-      };
-      this.environmentLightingCache.set(environmentCacheKey, environmentLighting);
-    }
-    this.imageRenderer.setEnvironmentImportanceSampling(environmentLighting.importanceSampling);
     const displaySize = resolveDisplayImageSize(width, height, selection);
     this.overlayRenderer.setDisplaySelectionContext(width, height, layer, selection, visualizationMode, {
       maskInvalidStokesVectors,
@@ -227,7 +195,6 @@ export class WebGlExrRenderer implements Disposable {
     }
 
     this.imageRenderer.discardSessionTextures(sessionId);
-    discardEnvironmentLightingCacheEntries(this.environmentLightingCache, `${sessionId}:`);
   }
 
   discardLayerSourceTextures(sessionId: string, layerIndex: number): void {
@@ -236,10 +203,6 @@ export class WebGlExrRenderer implements Disposable {
     }
 
     this.imageRenderer.discardLayerSourceTextures(sessionId, layerIndex);
-    discardEnvironmentLightingCacheEntries(
-      this.environmentLightingCache,
-      `${sessionId}:${layerIndex}:`
-    );
   }
 
   discardChannelMaterializedBuffer(sessionId: string, layerIndex: number, channelName: string): void {
@@ -423,30 +386,10 @@ export class WebGlExrRenderer implements Disposable {
     }
 
     this.disposed = true;
-    this.environmentLightingCache.clear();
     this.rulerOverlayRenderer.dispose();
     this.probeOverlayRenderer.dispose();
     this.overlayRenderer.dispose();
     this.imageRenderer.dispose();
-  }
-}
-
-function buildEnvironmentLightingCacheKey(
-  sessionId: string,
-  layerIndex: number,
-  textureRevisionKey: string
-): string {
-  return `${sessionId}:${layerIndex}:${textureRevisionKey}`;
-}
-
-function discardEnvironmentLightingCacheEntries(
-  cache: Map<string, CachedEnvironmentLighting>,
-  prefix: string
-): void {
-  for (const key of cache.keys()) {
-    if (key.startsWith(prefix)) {
-      cache.delete(key);
-    }
   }
 }
 

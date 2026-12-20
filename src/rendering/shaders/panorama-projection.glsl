@@ -108,25 +108,19 @@ ivec2 cubemapDirectionToPixel(vec3 ray) {
   return face * faceSize + ivec2(facePixel);
 }
 
+vec2 equirectangularDirectionToUv(vec3 ray) {
+  // atan preserves angular resolution when the Y component rounds to +/-1.
+  float radial = length(ray.xz);
+  float longitude = radial > 0.0 ? atan(ray.x, ray.z) : 0.0;
+  return vec2(
+    fract(0.5 + longitude / (2.0 * PI)),
+    clamp(0.5 + atan(ray.y, max(radial, 1.0e-20)) / PI, 0.0, 1.0 - 1e-7)
+  );
+}
+
 ivec2 panoramaDirectionToPixel(vec3 ray) {
   if (usesCubemapCrossProjection()) {
     return cubemapDirectionToPixel(ray);
   }
-
-  vec2 uv = vec2(
-    fract(0.5 + atan(ray.x, ray.z) / (2.0 * PI)),
-    clamp(0.5 + asin(clamp(ray.y, -1.0, 1.0)) / PI, 0.0, 1.0 - 1e-7)
-  );
-  return ivec2(
-    int(floor(uv.x * uImageSize.x)),
-    int(clamp(floor(uv.y * uImageSize.y), 0.0, uImageSize.y - 1.0))
-  );
-}
-
-vec2 equirectangularDirectionToUv(vec3 direction) {
-  vec3 ray = normalize(direction);
-  return vec2(
-    fract(0.5 + atan(ray.x, ray.z) / (2.0 * PI)),
-    clamp(0.5 + asin(clamp(ray.y, -1.0, 1.0)) / PI, 0.0, 1.0 - 1e-7)
-  );
+  return min(ivec2(equirectangularDirectionToUv(ray) * uImageSize), ivec2(uImageSize) - 1);
 }

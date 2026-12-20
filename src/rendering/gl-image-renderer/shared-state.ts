@@ -5,7 +5,6 @@ import {
 } from '../../depth-point-budget';
 import { REQUIRED_TEXTURE_UNITS } from './constants';
 import { createColormapTexture } from './colormap-texture';
-import { createEnvironmentImportanceTexture } from './environment-importance-texture';
 import { createImageProgram } from './image-program';
 import { PanoramaPrograms } from './panorama-program';
 import { EnvironmentRadianceCache } from './environment-radiance-cache';
@@ -42,7 +41,6 @@ export function createGlImageRendererState(
 
   const zeroTexture = createZeroTexture(gl, smoothFloatMinification);
   const colormapTexture = createColormapTexture(gl);
-  const environmentImportanceTexture = createEnvironmentImportanceTexture(gl);
 
   configureProgramSamplers(gl, imageProgram.program);
 
@@ -62,11 +60,6 @@ export function createGlImageRendererState(
     activeSourceRevisionKey: '',
     activePolarizedEnvironment: null,
     activeSourceTextures: [],
-    environmentImportanceTexture,
-    environmentImportanceTextureSize: { width: 1, height: 1 },
-    environmentImportanceGridSize: { width: 1, height: 1 },
-    environmentImportanceEntryCount: 0,
-    environmentImportanceProjection: 0,
     depthProgram: null,
     layerTexturesBySession: new Map<string, Map<number, LayerSourceTextures>>(),
     exportSourceSurface: null,

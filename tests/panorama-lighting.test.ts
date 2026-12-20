@@ -1,69 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildEnvironmentImportanceSamplingTable,
-  type EnvironmentMapSample
-} from '../src/panorama-lighting';
+import { environmentHierarchyLayout } from '../src/rendering/gl-image-renderer/environment-importance-texture';
 
-describe('panorama environment lighting', () => {
-  it('builds a normalized solid-angle environment alias table with full support', () => {
-    const table = buildEnvironmentImportanceSamplingTable({
-      width: 64,
-      height: 32,
-      projection: 'equirectangular',
-      sample: (x, y, output) => assignSample(
-        output,
-        x === 32 && y === 16
-          ? { r: 100, g: 100, b: 100 }
-          : { r: 0, g: 0, b: 0 }
-      )
-    });
-    const masses = readImportanceProbabilityMasses(table.rgba32f);
-
-    expect(table.projection).toBe('equirectangular');
-    expect(table.gridWidth).toBe(64);
-    expect(table.gridHeight).toBe(32);
-    expect(table.entryCount).toBe(64 * 32);
-    expect(masses.reduce((sum, value) => sum + value, 0)).toBeCloseTo(1, 5);
-    expect(Math.min(...masses)).toBeGreaterThan(0);
-    expect(masses[16 * 64 + 32]).toBeGreaterThan(masses[16 * 64 + 31] * 1000);
-    for (let index = 0; index < table.entryCount; index += 1) {
-      expect(table.rgba32f[index * 4]).toBeGreaterThanOrEqual(0);
-      expect(table.rgba32f[index * 4]).toBeLessThanOrEqual(1);
-      expect(table.rgba32f[index * 4 + 1]).toBeGreaterThanOrEqual(0);
-      expect(table.rgba32f[index * 4 + 1]).toBeLessThan(table.entryCount);
+describe('RGB panorama importance hierarchy', () => {
+  it.each([[1, 1], [1, 32768], [32768, 1], [7, 9], [1001, 501], [4096, 3072], [8192, 4096]])(
+    'covers every pixel and fits one texture for %i × %i',
+    (width, height) => {
+      const layout = environmentHierarchyLayout(width, height);
+      let end = 0;
+      for (const [i, level] of layout.levels.entries()) {
+        const span = 4 << i;
+        expect(level.width).toBe(Math.ceil(width / span));
+        expect(level.height).toBe(Math.ceil(height / span));
+        expect(level.y).toBeGreaterThanOrEqual(end);
+        end = level.y + level.height;
+      }
+      expect(layout.levels.at(-1)).toEqual({ width: 1, height: 1, y: layout.height - 1 });
+      expect(layout.width).toBe(Math.ceil(width / 4));
+      expect(layout.height).toBeLessThanOrEqual(Math.max(width, height));
     }
-  });
+  );
 
-  it('packs all six horizontal-cross cubemap faces into the importance table', () => {
-    const table = buildEnvironmentImportanceSamplingTable({
-      width: 32,
-      height: 24,
-      projection: 'cubemap-cross',
-      sample: (_x, _y, output) => assignSample(output, { r: 1, g: 1, b: 1 })
-    });
-    const masses = readImportanceProbabilityMasses(table.rgba32f);
-
-    expect(table.gridWidth).toBe(8);
-    expect(table.gridHeight).toBe(8);
-    expect(table.entryCount).toBe(6 * 8 * 8);
-    expect(masses.reduce((sum, value) => sum + value, 0)).toBeCloseTo(1, 5);
-    expect(masses.every(value => value > 0)).toBe(true);
+  it('needs less than 2.1 additional resident bytes per source pixel at 4K', () => {
+    const layout = environmentHierarchyLayout(4096, 2048);
+    expect(layout.levels).toHaveLength(11);
+    expect(16 * layout.width * layout.height / (4096 * 2048)).toBeLessThan(2.1);
   });
 });
-
-function readImportanceProbabilityMasses(rgba32f: Float32Array): number[] {
-  return Array.from(
-    { length: rgba32f.length / 4 },
-    (_unused, index) => rgba32f[index * 4 + 2]
-  );
-}
-
-function assignSample(
-  output: EnvironmentMapSample,
-  value: EnvironmentMapSample
-): EnvironmentMapSample {
-  output.r = value.r;
-  output.g = value.g;
-  output.b = value.b;
-  return output;
-}

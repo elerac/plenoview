@@ -1,7 +1,6 @@
 import { getChannelReadView, readChannelValue } from '../../channel-storage';
 import type { ChannelRecognitionNameRules } from '../../channel-recognition-name-rules';
 import type { DisplaySourceBinding } from '../../display/bindings';
-import type { EnvironmentImportanceSamplingTable } from '../../panorama-lighting';
 import { detectRgbStokesChannels, type RgbStokesChannels } from '../../stokes';
 import type { DecodedLayer } from '../../types';
 
@@ -13,7 +12,12 @@ export interface PolarizedEnvironmentSource {
   height: number;
 }
 
-export interface PolarizedEnvironmentImportanceSamplingTable extends EnvironmentImportanceSamplingTable {
+export interface PolarizedEnvironmentImportanceSamplingTable {
+  projection: 'equirectangular';
+  gridWidth: number;
+  gridHeight: number;
+  entryCount: number;
+  rgba32f: Float32Array;
   bilinear: true;
 }
 

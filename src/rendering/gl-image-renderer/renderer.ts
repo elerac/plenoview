@@ -8,17 +8,12 @@ import type { DepthSource, DepthSourceGeometry } from '../../depth';
 import type { ExportImagePixels } from '../../export/export-pixels';
 import type { ChannelRecognitionNameRules } from '../../channel-recognition-name-rules';
 import type { Disposable } from '../../lifecycle';
-import type { EnvironmentImportanceSamplingTable } from '../../panorama-lighting';
 import { usesPathTracingEnvironmentLighting } from '../../panorama-lighting';
 import { normalizeEnvironmentSphereMaterial } from '../../environment-sphere-material';
 import type { DecodedLayer, ViewerState, ViewportInfo } from '../../types';
 import type { ViewerPaneRenderInfo } from '../../viewer-pane-layout';
 import { REQUIRED_TEXTURE_UNITS } from './constants';
 import { clearColormapTexture, setColormapTexture } from './colormap-texture';
-import {
-  clearEnvironmentImportanceTextureState,
-  setEnvironmentImportanceTexture
-} from './environment-importance-texture';
 import { deleteExportSurface, readExportPixels } from './export-surface';
 import { render } from './render-pass';
 import {
@@ -184,14 +179,6 @@ export class GlImageRenderer implements Disposable {
     this.state.invalidValueWarningPhase = phase >= 0.5 ? 1 : 0;
   }
 
-  setEnvironmentImportanceSampling(table: EnvironmentImportanceSamplingTable): void {
-    if (this.state.disposed) {
-      return;
-    }
-
-    setEnvironmentImportanceTexture(this.state, table);
-  }
-
   clearColormapTexture(): void {
     if (this.state.disposed) {
       return;
@@ -251,7 +238,6 @@ export class GlImageRenderer implements Disposable {
     this.state.activeSourceRevisionKey = '';
     this.state.activePolarizedEnvironment = null;
     this.state.activeSourceTextures = [];
-    clearEnvironmentImportanceTextureState(this.state);
     clearPathTracingSurfaces(this.state);
     this.clearFramebuffer();
   }
@@ -328,7 +314,6 @@ export class GlImageRenderer implements Disposable {
     this.state.activeSourceRevisionKey = '';
     this.state.activePolarizedEnvironment = null;
     this.state.activeSourceTextures = [];
-    clearEnvironmentImportanceTextureState(this.state);
     clearPathTracingSurfaces(this.state);
     deleteExportSurface(this.state.gl, this.state.exportSourceSurface);
     this.state.exportSourceSurface = null;
@@ -340,7 +325,6 @@ export class GlImageRenderer implements Disposable {
     }
     this.state.gl.deleteTexture(this.state.zeroTexture);
     this.state.gl.deleteTexture(this.state.colormapTexture);
-    this.state.gl.deleteTexture(this.state.environmentImportanceTexture);
     this.state.gl.deleteVertexArray(this.state.vao);
     this.state.gl.deleteProgram(this.state.imageProgram.program);
     this.state.panoramaPrograms.dispose();

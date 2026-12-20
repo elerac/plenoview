@@ -1,4 +1,4 @@
-uniform bool uSourceTextureMipmapsAvailable;
+uniform bool uEnvironmentLinearFiltering;
 uniform bool uEnvironmentSphereSmoothSilver;
 uniform bool uEnvironmentSphereRoughSilver;
 uniform bool uEnvironmentSpherePolarizedPlastic;
@@ -211,32 +211,6 @@ void resolveEnvironmentOrbitCamera(
   );
 }
 
-bool usesMipmappedCubemapCrossProjection() {
-  if (!usesCubemapCrossProjection()) {
-    return false;
-  }
-
-  int imageWidth = int(uImageSize.x);
-  int imageHeight = int(uImageSize.y);
-  int faceSize = imageWidth / 4;
-  return faceSize > 0 &&
-    imageWidth == faceSize * 4 &&
-    imageHeight == faceSize * 3 &&
-    (faceSize & (faceSize - 1)) == 0;
-}
-
-vec2 cubemapFaceSafeUvAtMip(ivec2 face, vec2 local, float mipLevel) {
-  float faceSize = uImageSize.x * 0.25;
-  float mipFaceSize = max(faceSize * exp2(-mipLevel), 1.0);
-  vec2 mipImageSize = vec2(4.0, 3.0) * mipFaceSize;
-  vec2 facePixel = clamp(
-    (local * 0.5 + 0.5) * mipFaceSize,
-    vec2(0.5),
-    vec2(mipFaceSize - 0.5)
-  );
-  return (vec2(face) * mipFaceSize + facePixel) / mipImageSize;
-}
-
 void buildRoughPlasticFrame(
   vec3 normal,
   vec3 cameraRight,
@@ -299,32 +273,11 @@ float evaluateDielectricFresnel(float cosThetaI, float eta) {
 
 // The selected display channels are evaluated once into a linear HDR texture.
 // Lighting loops never expand the RGB, spectral, or Stokes display evaluator.
-vec3 sampleEnvironmentRadiance(vec3 direction, float lod) {
-  vec3 ray = normalize(direction);
-  bool cubemap = usesCubemapCrossProjection();
-  if (
-    !uSourceTextureMipmapsAvailable ||
-    (cubemap && (lod <= 0.0 || !usesMipmappedCubemapCrossProjection()))
-  ) {
+vec3 sampleEnvironmentRadiance(vec3 ray) {
+  if (!uEnvironmentLinearFiltering || usesCubemapCrossProjection()) {
     ivec2 pixel = panoramaDirectionToPixel(ray);
     return texelFetch(uEnvironmentRadianceTexture, pixel, 0).rgb;
   }
-
-  vec2 uv;
-  float sampleLod = lod;
-  if (cubemap) {
-    ivec2 face;
-    vec2 local;
-    resolveCubemapFaceAndLocal(ray, face, local);
-    float maximumMip = log2(max(uImageSize.x * 0.25, 1.0));
-    float clampedLod = clamp(lod, 0.0, maximumMip);
-    // Trilinear filtering reads both adjacent levels. Clamp against the coarser
-    // level so neither footprint crosses a face boundary in the cross atlas.
-    float uvClampMip = ceil(clampedLod);
-    uv = cubemapFaceSafeUvAtMip(face, local, uvClampMip);
-    sampleLod = clampedLod;
-  } else {
-    uv = equirectangularDirectionToUv(ray);
-  }
-  return textureLod(uEnvironmentRadianceTexture, uv, sampleLod).rgb;
+  vec2 uv = equirectangularDirectionToUv(ray);
+  return textureLod(uEnvironmentRadianceTexture, uv, 0.0).rgb;
 }

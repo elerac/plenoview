@@ -9,10 +9,14 @@ restore their source and palette before readback.
 
 Lighting samples a cached RGBA32F texture containing linear values for the
 selected channels, and exposure, gamma, palettes, and warning overlays apply
-afterward. The cache enforces a 128 MiB LRU budget that includes mip levels,
+afterward. For ordinary RGB lighting the GPU stores nonnegative Rec. 709
+luminance times each pixel’s solid angle in the unused alpha channel. It
+reduces these weights into a quadtree. One RGBA texel holds the four child
+sums, and the last four leaves are read from the original HDR texture.
+The cache enforces a 128 MiB LRU budget that includes this hierarchy,
 although a single large active image can exceed that limit. Disposing a session
 or layer frees its cache entries. Float rendering requires
-`EXT_color_buffer_float`, and mip filtering also requires
+`EXT_color_buffer_float`, and linear interpolation also requires
 `OES_texture_float_linear`. When parallel compilation is unavailable, the
 smaller programs fall back to a synchronous readiness check.
 
@@ -22,7 +26,7 @@ Run `npm run dev -- --host 127.0.0.1`, then open
 `http://127.0.0.1:5173/tests/browser/panorama-gpu-check.html` in Chrome.
 The page uses production shader programs and float framebuffer readbacks. It
 checks HDR and negative values, non-finite values, alpha, Stokes selection and
-masking, mip averages, cache reuse/eviction, and polished silver reflection in
+masking, hierarchy weights, cache reuse/eviction, and polished silver reflection in
 path tracing (including a one-bounce limit).
 All checks should pass. The GPU backend and compilation times are printed.
 Reload timings may be much faster because the browser/driver caches programs.
@@ -38,7 +42,7 @@ and require a real GPU (D3D11 on Windows), run in PowerShell:
 npm run build:e2e
 $env:PLAYWRIGHT_PREBUILT = 'true'
 $env:PLAYWRIGHT_GPU = 'hardware'
-npx playwright test e2e/panorama-programs.spec.ts --workers=1
+npx playwright test e2e/panorama-programs.spec.ts e2e/environment-importance.spec.ts --workers=1
 ```
 
 The test verifies both modes, exposure controls, compilation readiness, and

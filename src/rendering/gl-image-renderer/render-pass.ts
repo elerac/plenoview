@@ -15,6 +15,7 @@ import {
   isSolidViewerBackground,
   type ViewerBackgroundId
 } from '../../viewer-background-settings';
+import type { EnvironmentRadianceTexture } from './environment-radiance-cache';
 import { clampPanoramaProjectionPitch } from '../../interaction/panorama-geometry';
 import { usesPathTracingEnvironmentLighting } from '../../panorama-lighting';
 import { normalizePathTracingMaxSamples } from '../../path-tracing-settings';
@@ -42,6 +43,7 @@ import {
   DEPTH_TEXTURE_UNIT,
   DEFAULT_RENDER_PASS_OPTIONS,
   PATH_TRACING_STOKES_TEXTURE_UNITS,
+  ENVIRONMENT_RADIANCE_TEXTURE_UNIT,
   ENVIRONMENT_STOKES_TEXTURE_UNITS,
   PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT
 } from './constants';
@@ -49,7 +51,7 @@ import {
   clearPathTracingSurfaces,
   getOrCreatePathTracingSurface
 } from './path-tracing-surface';
-import { ENVIRONMENT_RADIANCE_TEXTURE_UNIT, resolvePanoramaProgramKind } from './panorama-program';
+import { resolvePanoramaProgramKind } from './panorama-program';
 import type {
   CommonUniforms,
   GlImageRendererState,
@@ -181,36 +183,37 @@ export function renderPanoramaPass(
     depolarizingSphere: material.type === 'roughplastic',
     accumulationOnly: progressive
   });
-  const radianceProgram = kind === 'image' || polarizedSource ? null : state.panoramaPrograms.get('radiance');
+  const needsBake = kind === 'pathTracing' && !polarizedSource;
+  const radianceProgram = needsBake ? state.panoramaPrograms.get('radiance') : null;
+  const reduction = needsBake ? state.panoramaPrograms.getReduction() : null;
   const presentProgram = progressive ? state.panoramaPrograms.getPresent() : null;
   // The material integrals used to block this frame for several seconds after
   // shader linking. Prepare them in bounded slices while compilation proceeds.
   const materialReady = kind !== 'pathTracing' || (polarizedSource && material.type !== 'roughplastic') ||
     state.roughPlasticTransmittanceCache.prepare(material);
   // Request all needed programs before polling again, so their compilation can overlap.
-  if (!program || (kind !== 'image' && !polarizedSource && !radianceProgram) ||
+  if (!program || (needsBake && (!radianceProgram || !reduction)) ||
       (progressive && !presentProgram) || !materialReady) {
     state.preparingPanorama = true;
     return true;
   }
   if (kind === 'image') restoreDisplaySelectionTextures(state);
-  if (radianceProgram && state.imageSize) {
+  let radiance: EnvironmentRadianceTexture | null = null;
+  if (radianceProgram && reduction && state.imageSize) {
     const { width, height } = state.imageSize;
     const key = `${state.activeSourceRevisionKey}:${state.activeBinding.stokesParameter}:${viewerState.maskInvalidStokesVectors ?? DEFAULT_MASK_INVALID_STOKES_VECTORS}`;
-    const radiance = state.environmentRadianceCache.getOrCreate(key, width, height, () => {
+    radiance = state.environmentRadianceCache.getOrCreate(key, width, height, () => {
       const gl = state.gl;
       restoreDisplaySelectionTextures(state);
       gl.useProgram(radianceProgram.program);
       gl.bindVertexArray(state.vao);
       setCommonUniforms(state, radianceProgram.uniforms, viewerState, options);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-    });
-    state.gl.activeTexture(state.gl.TEXTURE0 + ENVIRONMENT_RADIANCE_TEXTURE_UNIT);
-    state.gl.bindTexture(state.gl.TEXTURE_2D, radiance.texture);
+    }, reduction);
   }
   if (presentProgram && target) {
     try {
-      return renderProgressivePathTracingPass(state, program, presentProgram, viewerState, options, target);
+      return renderProgressivePathTracingPass(state, program, presentProgram, viewerState, options, target, radiance);
     } catch (error) {
       // A large screenshot can exceed GPU memory while the live viewport is
       // healthy. Its caller owns temporary-surface cleanup and reports failure.
@@ -248,6 +251,7 @@ export function renderPanoramaPass(
     program,
     viewerState,
     options,
+    radiance,
     usesPathTracingEnvironmentLighting(viewerState) ? PATH_TRACING_PASS_DIRECT : 0,
     0,
     1
@@ -262,7 +266,8 @@ function renderProgressivePathTracingPass(
   presentProgram: ProgramBundle<PathTracingPresentUniforms>,
   viewerState: ViewerState,
   options: RenderPassOptions,
-  target: PanoramaRenderTarget
+  target: PanoramaRenderTarget,
+  radiance: EnvironmentRadianceTexture | null
 ): boolean {
   const gl = state.gl;
   const destinationFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
@@ -304,6 +309,7 @@ function renderProgressivePathTracingPass(
         screenOriginX: target.preserveScreenOrigin ? options.screenOriginX : 0,
         screenOriginY: target.preserveScreenOrigin ? options.screenOriginY : 0
       },
+      radiance,
       1,
       surface.sampleCount,
       1 / (surface.sampleCount + 1)
@@ -372,6 +378,7 @@ function setPanoramaUniforms(
   program: ProgramBundle<PanoramaUniforms>,
   viewerState: ViewerState,
   options: RenderPassOptions,
+  radiance: EnvironmentRadianceTexture | null,
   pathTracingPass: number,
   pathTracingSampleIndex: number,
   pathTracingBlendWeight: number
@@ -390,12 +397,13 @@ function setPanoramaUniforms(
       gl.bindTexture(gl.TEXTURE_2D, polarized?.textures[component] ?? state.zeroTexture);
     }
   }
-  if (polarized) {
+  const environment = polarized ?? radiance;
+  if (environment) {
     gl.activeTexture(gl.TEXTURE0 + ENVIRONMENT_RADIANCE_TEXTURE_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D, polarized.texture);
+    gl.bindTexture(gl.TEXTURE_2D, environment.texture);
   }
   gl.uniform1i(
-    program.uniforms.sourceTextureMipmapsAvailable,
+    program.uniforms.environmentLinearFiltering,
     state.smoothFloatMinification && !polarized ? 1 : 0
   );
   gl.uniform1i(program.uniforms.pathTracingMaxBounces, 6);
@@ -408,28 +416,16 @@ function setPanoramaUniforms(
   gl.uniform1i(program.uniforms.pathTracingPass, pathTracingPass);
   gl.uniform1i(program.uniforms.pathTracingSampleIndex, pathTracingSampleIndex);
   gl.uniform1f(program.uniforms.pathTracingBlendWeight, pathTracingBlendWeight);
-  gl.activeTexture(gl.TEXTURE0 + PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT);
-  gl.bindTexture(gl.TEXTURE_2D, polarized?.importanceTexture ?? state.environmentImportanceTexture);
-  gl.uniform2i(
-    program.uniforms.environmentImportanceTextureSize,
-    (polarized?.importanceTextureSize ?? state.environmentImportanceTextureSize).width,
-    (polarized?.importanceTextureSize ?? state.environmentImportanceTextureSize).height
-  );
-  gl.uniform2i(
-    program.uniforms.environmentImportanceGridSize,
-    (polarized?.importanceGridSize ?? state.environmentImportanceGridSize).width,
-    (polarized?.importanceGridSize ?? state.environmentImportanceGridSize).height
-  );
-  gl.uniform1i(
-    program.uniforms.environmentImportanceEntryCount,
-    polarized?.importanceEntryCount ?? state.environmentImportanceEntryCount
-  );
-  gl.uniform1i(
-    program.uniforms.environmentImportanceProjection,
-    polarized ? 2 : state.environmentImportanceProjection
-  );
   const material = normalizeEnvironmentSphereMaterial(viewerState.environmentSphereMaterial);
   if (usesPathTracingEnvironmentLighting(viewerState)) {
+    gl.activeTexture(gl.TEXTURE0 + PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, environment?.importanceTexture ?? state.zeroTexture);
+    const size = environment?.importanceTextureSize;
+    const grid = environment?.importanceGridSize;
+    gl.uniform2i(program.uniforms.environmentImportanceTextureSize, size?.width ?? 1, size?.height ?? 1);
+    gl.uniform2i(program.uniforms.environmentImportanceGridSize, grid?.width ?? 1, grid?.height ?? 1);
+    gl.uniform1i(program.uniforms.environmentImportanceEntryCount, environment?.importanceEntryCount ?? 0);
+
     gl.activeTexture(gl.TEXTURE0 + ROUGH_PLASTIC_TRANSMITTANCE_TEXTURE_UNIT);
     const usesRoughPlastic = !polarized || material.type === 'roughplastic';
     gl.bindTexture(gl.TEXTURE_2D, usesRoughPlastic

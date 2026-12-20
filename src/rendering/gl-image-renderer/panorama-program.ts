@@ -3,13 +3,20 @@ import { resolvePanoramaDisplayMode, resolvePanoramaLightingMethod } from '../..
 import type { ViewerRenderState } from '../../types';
 import { normalizeEnvironmentSphereMaterial } from '../../environment-sphere-material';
 import { DISPLAY_SOURCE_SLOT_COUNT } from '../../display/bindings';
-import { COLORMAP_TEXTURE_UNIT, PATH_TRACING_ACCUMULATION_TEXTURE_UNIT, PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT, ENVIRONMENT_STOKES_TEXTURE_UNITS, PATH_TRACING_STOKES_TEXTURE_UNITS } from './constants';
+import {
+  COLORMAP_TEXTURE_UNIT,
+  ENVIRONMENT_RADIANCE_TEXTURE_UNIT,
+  ENVIRONMENT_STOKES_TEXTURE_UNITS,
+  PATH_TRACING_ACCUMULATION_TEXTURE_UNIT,
+  PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT,
+  PATH_TRACING_STOKES_TEXTURE_UNITS
+} from './constants';
 import { createPendingProgram, type PendingProgram } from './pending-program';
 import type { PanoramaProgramKind } from './panorama-shader-source';
 import { getCommonUniforms, getRequiredUniformLocation } from './program-utils';
 import type { PanoramaUniforms, PathTracingPresentUniforms, ProgramBundle } from './types';
+import type { EnvironmentReduceUniforms } from './environment-importance-texture';
 
-export const ENVIRONMENT_RADIANCE_TEXTURE_UNIT = 15;
 type ProgramKind = PanoramaProgramKind | 'radiance';
 interface PathTracingProgramOptions {
   depolarizingSphere?: boolean;
@@ -30,6 +37,8 @@ export async function preloadPanoramaShaders(): Promise<void> {
 /** Only requested modes compile. Polling never asks the driver to wait for a link. */
 export class PanoramaPrograms {
   private readonly entries = new Map<string, ProgramEntry>();
+  private pendingReduction: PendingProgram | null = null;
+  private reduction: ProgramBundle<EnvironmentReduceUniforms> | null = null;
   private pendingPresent: PendingProgram | null = null;
   private present: ProgramBundle<PathTracingPresentUniforms> | null = null;
   private loadingSources = false;
@@ -52,6 +61,25 @@ export class PanoramaPrograms {
       return undefined;
     }
     return shaderSources;
+  }
+
+  getReduction(): ProgramBundle<EnvironmentReduceUniforms> | null {
+    const sources = this.getSources();
+    if (!sources || this.reduction) return this.reduction;
+    this.pendingReduction ??= createPendingProgram(this.gl, vertexSource, sources.environmentReduceFragmentSource);
+    const program = this.pendingReduction.poll();
+    if (program) {
+      this.reduction = {
+        program,
+        uniforms: {
+          inputTexture: getRequiredUniformLocation(this.gl, program, 'uInputTexture'),
+          sourceSize: getRequiredUniformLocation(this.gl, program, 'uSourceSize'),
+          inputSize: getRequiredUniformLocation(this.gl, program, 'uInputSize'),
+          inputOffsetY: getRequiredUniformLocation(this.gl, program, 'uInputOffsetY')
+        }
+      };
+    }
+    return this.reduction;
   }
 
   getPresent(): ProgramBundle<PathTracingPresentUniforms> | null {
@@ -95,9 +123,11 @@ export class PanoramaPrograms {
     for (;;) {
       signal?.throwIfAborted();
       const program = this.get(kind, polarized, { depolarizingSphere, accumulationOnly: useAccumulation });
-      const radiance = kind === 'image' || (kind === 'pathTracing' && polarized) || this.get('radiance');
+      const needsBake = kind === 'pathTracing' && !polarized;
+      const radiance = !needsBake || this.get('radiance');
+      const reduction = !needsBake || this.getReduction();
       const present = kind !== 'pathTracing' || !useAccumulation || this.getPresent();
-      if (program && radiance && present) return;
+      if (program && radiance && reduction && present) return;
       await new Promise<void>((resolve) => setTimeout(resolve, 16));
     }
   }
@@ -105,6 +135,9 @@ export class PanoramaPrograms {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingReduction?.dispose();
+    this.pendingReduction = null;
+    this.reduction = null;
     this.pendingPresent?.dispose();
     this.pendingPresent = null;
     this.present = null;
@@ -125,7 +158,7 @@ export class PanoramaPrograms {
       pathTracingOutputComponent: optional('uPathTracingOutputComponent'),
       pathTracingOutputColorChannel: optional('uPathTracingOutputColorChannel'),
       environmentRadianceTexture: optional('uEnvironmentRadianceTexture'),
-      sourceTextureMipmapsAvailable: optional('uSourceTextureMipmapsAvailable'),
+      environmentLinearFiltering: optional('uEnvironmentLinearFiltering'),
       pathTracingMaxBounces: optional('uPathTracingMaxBounces'),
       panoramaYawDeg: optional('uPanoramaYawDeg'),
       panoramaPitchDeg: optional('uPanoramaPitchDeg'),
@@ -138,7 +171,6 @@ export class PanoramaPrograms {
       environmentImportanceTextureSize: optional('uEnvironmentImportanceTextureSize'),
       environmentImportanceGridSize: optional('uEnvironmentImportanceGridSize'),
       environmentImportanceEntryCount: optional('uEnvironmentImportanceEntryCount'),
-      environmentImportanceProjection: optional('uEnvironmentImportanceProjection'),
       environmentSphereSmoothSilver: optional('uEnvironmentSphereSmoothSilver'),
       environmentSphereDiffuseReflectance: optional('uEnvironmentSphereDiffuseReflectance'),
       environmentSphereAlpha: optional('uEnvironmentSphereAlpha'),

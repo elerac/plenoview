@@ -4,28 +4,33 @@ import {
   polarizedEnvironmentSize,
   type PolarizedEnvironmentSource
 } from './environment-polarization';
+import { ENVIRONMENT_RADIANCE_TEXTURE_UNIT } from './constants';
+import {
+  buildEnvironmentHierarchy,
+  environmentHierarchyLayout,
+  type EnvironmentHierarchyLayout,
+  type EnvironmentReduceUniforms
+} from './environment-importance-texture';
+import type { ProgramBundle } from './types';
 
-const ENVIRONMENT_RADIANCE_TEXTURE_UNIT = 15;
 const CACHE_BUDGET_BYTES = 128 * 1024 * 1024;
 
 export interface EnvironmentRadianceTexture {
   texture: WebGLTexture;
-  mipmapsAvailable: boolean;
-}
-
-export interface PolarizedEnvironmentRadianceTexture extends EnvironmentRadianceTexture {
-  textures: [WebGLTexture, WebGLTexture, WebGLTexture, WebGLTexture];
   width: number;
   height: number;
   importanceTexture: WebGLTexture;
   importanceTextureSize: { width: number; height: number };
   importanceGridSize: { width: number; height: number };
+  /** RGB hierarchy level count or polarized alias-table entry count. */
   importanceEntryCount: number;
 }
 
+export interface PolarizedEnvironmentRadianceTexture extends EnvironmentRadianceTexture {
+  textures: [WebGLTexture, WebGLTexture, WebGLTexture, WebGLTexture];
+}
+
 interface CacheEntry extends EnvironmentRadianceTexture {
-  width: number;
-  height: number;
   bytes: number;
   polarized?: PolarizedEnvironmentRadianceTexture;
   sourceLayer?: PolarizedEnvironmentSource['layer'];
@@ -49,7 +54,8 @@ export class EnvironmentRadianceCache {
     key: string,
     width: number,
     height: number,
-    bake: () => void
+    bake: () => void,
+    reduce: ProgramBundle<EnvironmentReduceUniforms>
   ): EnvironmentRadianceTexture {
     if (this.disposed) {
       throw new Error('The environment radiance cache has been disposed.');
@@ -57,24 +63,23 @@ export class EnvironmentRadianceCache {
     if (!this.floatColorBufferSupported) {
       throw new Error('Environment lighting requires the WebGL EXT_color_buffer_float extension.');
     }
-    const maxSize = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
-    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
-      width > maxSize || height > maxSize) {
-      throw new Error('Environment radiance dimensions exceed the supported texture size.');
-    }
-
     const existing = this.entries.get(key);
-    if (existing && existing.width === width && existing.height === height) {
+    if (existing && !existing.polarized && existing.width === width && existing.height === height) {
       // Map iteration order is also the least-recently-used order.
       this.entries.delete(key);
       this.entries.set(key, existing);
       return existing;
     }
+    const maxSize = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
+    if (width > maxSize || height > maxSize) {
+      throw new Error('Environment radiance dimensions exceed the supported texture size.');
+    }
+    const layout = environmentHierarchyLayout(width, height);
     if (existing) {
       this.deleteEntry(key, existing);
     }
 
-    const bytes = textureBytes(width, height, this.smoothFloatMinification);
+    const bytes = 16 * (width * height + layout.width * layout.height);
     // Evict before allocating to avoid briefly holding two large HDR selections.
     // A single image larger than the budget remains usable as the only entry.
     for (const [oldKey, entry] of this.entries) {
@@ -84,7 +89,7 @@ export class EnvironmentRadianceCache {
       this.deleteEntry(oldKey, entry);
     }
 
-    const entry = this.createEntry(width, height, bytes, bake);
+    const entry = this.createEntry(width, height, bytes, bake, reduce, layout);
     this.entries.set(key, entry);
     this.bytes += bytes;
     return entry;
@@ -161,7 +166,7 @@ export class EnvironmentRadianceCache {
         importancePixels.set(table.rgba32f);
       }
       const polarized: PolarizedEnvironmentRadianceTexture = {
-        texture: textures[0], textures, width, height, mipmapsAvailable: false,
+        texture: textures[0], textures, width, height,
         importanceTexture: upload(importanceWidth, importanceHeight, importancePixels),
         importanceTextureSize: { width: importanceWidth, height: importanceHeight },
         importanceGridSize: { width: table.gridWidth, height: table.gridHeight },
@@ -205,12 +210,15 @@ export class EnvironmentRadianceCache {
     this.bytes -= entry.bytes;
     for (const texture of entry.polarized
       ? [...entry.polarized.textures, entry.polarized.importanceTexture]
-      : [entry.texture]) {
+      : [entry.texture, entry.importanceTexture]) {
       this.gl.deleteTexture(texture);
     }
   }
 
-  private createEntry(width: number, height: number, bytes: number, bake: () => void): CacheEntry {
+  private createEntry(
+    width: number, height: number, bytes: number, bake: () => void,
+    reduce: ProgramBundle<EnvironmentReduceUniforms>, layout: EnvironmentHierarchyLayout
+  ): CacheEntry {
     const gl = this.gl;
     const previousDrawFramebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
     const previousReadFramebuffer = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
@@ -230,7 +238,7 @@ export class EnvironmentRadianceCache {
       }
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER,
-        this.smoothFloatMinification ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST);
+        this.smoothFloatMinification ? gl.LINEAR : gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER,
         this.smoothFloatMinification ? gl.LINEAR : gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
@@ -249,13 +257,16 @@ export class EnvironmentRadianceCache {
       gl.viewport(0, 0, width, height);
       gl.disable(gl.SCISSOR_TEST);
       bake();
-      if (this.smoothFloatMinification) {
-        gl.activeTexture(gl.TEXTURE0 + ENVIRONMENT_RADIANCE_TEXTURE_UNIT);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.generateMipmap(gl.TEXTURE_2D);
-      }
-
-      return { texture, mipmapsAvailable: this.smoothFloatMinification, width, height, bytes };
+      // All light paths use LOD 0. Replace the color mip chain with the
+      // smaller sum hierarchy, keeping the HDR data entirely on the GPU.
+      gl.activeTexture(gl.TEXTURE0 + ENVIRONMENT_RADIANCE_TEXTURE_UNIT);
+      const importanceTexture = buildEnvironmentHierarchy(gl, reduce, texture, width, height, layout);
+      return {
+        texture, width, height, bytes, importanceTexture,
+        importanceTextureSize: { width: layout.width, height: layout.height },
+        importanceGridSize: { width, height },
+        importanceEntryCount: layout.levels.length
+      };
     } catch (error) {
       if (texture) {
         gl.deleteTexture(texture);
@@ -279,14 +290,4 @@ export class EnvironmentRadianceCache {
       gl.activeTexture(previousActiveTexture);
     }
   }
-}
-
-function textureBytes(width: number, height: number, mipmaps: boolean): number {
-  let bytes = width * height * 16;
-  while (mipmaps && (width > 1 || height > 1)) {
-    width = Math.max(1, Math.floor(width / 2));
-    height = Math.max(1, Math.floor(height / 2));
-    bytes += width * height * 16;
-  }
-  return bytes;
 }

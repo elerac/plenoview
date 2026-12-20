@@ -1,4 +1,6 @@
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 uniform vec2 uViewport;
 uniform vec2 uViewportOrigin;
@@ -39,7 +41,7 @@ bool hasInvalidValue(vec4 value) {
 
 float sanitizeDisplayValue(float value) {
   // Select integer representations so native fast-math optimization cannot
-  // propagate a NaN through a floating-point conditional into the HDR mipmaps.
+  // propagate a NaN through a floating-point conditional into the HDR lighting texture.
   highp uint bits = floatBitsToUint(value);
   highp uint finiteBits = (bits & 0x7f800000u) == 0x7f800000u ? 0u : bits;
   return uintBitsToFloat(finiteBits);

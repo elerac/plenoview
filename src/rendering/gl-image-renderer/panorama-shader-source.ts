@@ -8,8 +8,10 @@ import pathTracingDisplaySource from '../shaders/path-tracing-display.glsl?raw';
 import polarizationSource from '../shaders/panorama-polarization.glsl?raw';
 import imageMainSource from '../shaders/panorama-image.frag.glsl?raw';
 import pathTracingMainSource from '../shaders/panorama-path-tracing.frag.glsl?raw';
+import environmentImportanceSource from '../shaders/environment-importance.glsl?raw';
 import environmentRadianceMainSource from '../shaders/environment-radiance.frag.glsl?raw';
 
+export { default as environmentReduceFragmentSource } from '../shaders/environment-reduce.frag.glsl?raw';
 export { createPathTracingPresentFragmentSource, resolvePathTracingPresentProgram } from './path-tracing-present-program';
 
 export type PanoramaProgramKind = 'image' | 'pathTracing';
@@ -48,5 +50,6 @@ export const environmentRadianceFragmentSource = fragmentSource(
   commonSource,
   displayColorsSource,
   displaySource,
+  environmentImportanceSource,
   environmentRadianceMainSource
 );

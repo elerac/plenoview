@@ -71,19 +71,20 @@ describe('shader source regressions', () => {
     const samplingFunction = source.slice(start, end);
 
     expect(samplingFunction).toContain('texelFetch(uEnvironmentRadianceTexture, pixel, 0)');
-    expect(samplingFunction).toContain('textureLod(uEnvironmentRadianceTexture, uv, sampleLod)');
+    expect(samplingFunction).toContain('textureLod(uEnvironmentRadianceTexture, uv, 0.0)');
     expect(samplingFunction).not.toContain('readDisplaySample');
     expect(samplingFunction).not.toContain('uSourceTextures');
     expect(samplingFunction).not.toContain('uDisplayMode');
   });
 
-  it('bakes sanitized linear HDR values and alpha before display transforms', () => {
+  it('bakes sanitized linear HDR values and leaf mass before display transforms', () => {
     const main = environmentRadianceFragmentSource.slice(
       environmentRadianceFragmentSource.indexOf('void main()')
     );
 
-    expect(main).toContain('readDisplaySample(ivec2(gl_FragCoord.xy))');
-    expect(main).toContain('vec4(sanitizeDisplayColor(displaySample.linear), displaySample.alpha)');
+    expect(main).toContain('readDisplaySample(pixel)');
+    expect(main).toContain('sanitizeDisplayColor(displaySample.linear)');
+    expect(main).toContain('vec4(radiance, environmentPixelMass(pixel, ivec2(uImageSize), radiance))');
     expect(main).not.toContain('uExposure');
     expect(main).not.toContain('linearToDisplayGamma');
     expect(main).not.toContain('sampleColormap');
@@ -188,21 +189,10 @@ describe('shader source regressions', () => {
     expect(source).toContain('ivec2 pixel = panoramaDirectionToPixel(ray);');
   });
 
-  it('filters power-of-two cubemap-cross lighting without sampling across face boundaries', () => {
+  it('keeps cubemap lighting within the selected face, even with linear float filtering', () => {
     const source = createPanoramaFragmentSource('pathTracing');
-
-    expect(source).toContain('bool usesMipmappedCubemapCrossProjection()');
-    expect(source).toContain('uniform bool uSourceTextureMipmapsAvailable;');
-    expect(source).toContain('(faceSize & (faceSize - 1)) == 0');
-    expect(source).toContain('vec2 cubemapFaceSafeUvAtMip(');
-    expect(source).toContain('vec2(mipFaceSize - 0.5)');
-    expect(source).toContain('float uvClampMip = ceil(clampedLod);');
-    expect(source).toContain(
-      'uv = cubemapFaceSafeUvAtMip(face, local, uvClampMip);'
-    );
-    expect(source).toContain('sampleLod = clampedLod;');
-    expect(source).toContain('return textureLod(uEnvironmentRadianceTexture, uv, sampleLod).rgb;');
-    expect(source).toContain('lod <= 0.0 ||');
+    expect(source).toContain('if (!uEnvironmentLinearFiltering || usesCubemapCrossProjection())');
+    expect(source).toContain('texelFetch(uEnvironmentRadianceTexture, pixel, 0).rgb');
   });
 
   it('provides progressive multi-bounce path tracing with environment NEE and MIS', () => {

@@ -144,16 +144,16 @@ describe('gl image renderer', () => {
     expect(gl.createProgram).toHaveBeenCalledTimes(2);
     const lightingState = { ...state, panoramaDisplayMode: 'environmentLighting' as const };
     renderer.render(lightingState);
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(6);
     renderer.render({ ...lightingState, panoramaLightingMethod: 'pathTracing' });
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(6);
 
     renderer.render(state);
     renderer.render(lightingState);
     renderer.render({ ...lightingState, panoramaLightingMethod: 'pathTracing' });
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(6);
     renderer.dispose();
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(5);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(6);
   });
 
   it('requests lighting and radiance compilation together and disposes pending programs', () => {
@@ -162,11 +162,11 @@ describe('gl image renderer', () => {
     const state = createPanoramaState({ panoramaDisplayMode: 'environmentLighting' });
 
     expect(renderer.render(state)).toBe(true);
-    expect(gl.createProgram).toHaveBeenCalledTimes(3);
+    expect(gl.createProgram).toHaveBeenCalledTimes(4);
     expect(gl.drawArrays).not.toHaveBeenCalled();
     renderer.dispose();
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(3);
-    expect(gl.deleteShader).toHaveBeenCalledTimes(4);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(4);
+    expect(gl.deleteShader).toHaveBeenCalledTimes(6);
   });
 
   it('compiles scalar and polarized path programs once each and reuses them when sources switch', () => {
@@ -189,8 +189,8 @@ describe('gl image renderer', () => {
     renderer.render(state);
     const scalarProgram = programs.get('pathTracing', false)!.program;
     expect(scalarProgram).not.toBe(polarizedProgram);
-    // The image and present programs, both path variants, and the scalar radiance bake.
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    // The image and present programs, both path variants, the scalar radiance bake and reduction.
+    expect(gl.createProgram).toHaveBeenCalledTimes(6);
     expect(compiledVariants()).toEqual([
       expect.stringContaining('#define PATH_TRACING_POLARIZED_ENVIRONMENT true'),
       expect.stringContaining('#define PATH_TRACING_POLARIZED_ENVIRONMENT false')
@@ -209,10 +209,10 @@ describe('gl image renderer', () => {
       expect(vi.mocked(gl.useProgram).mock.calls.some(([used]) => used === scalarProgram)).toBe(true);
       expect(vi.mocked(gl.useProgram).mock.calls.some(([used]) => used === polarizedProgram)).toBe(false);
     }
-    expect(gl.createProgram).toHaveBeenCalledTimes(5);
+    expect(gl.createProgram).toHaveBeenCalledTimes(6);
     expect(compiledVariants()).toHaveLength(2);
     renderer.dispose();
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(5);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(6);
   });
 
   it('prepares only the captured polarized variant when another source becomes active during compilation', async () => {
@@ -308,32 +308,34 @@ describe('gl image renderer', () => {
     });
     renderer.ensureLayerChannelsResident('session-1', 0, 1, 1, layer, getDisplaySourceBindingChannelNames(binding));
     renderer.setDisplaySelectionBindings('session-1', 0, 1, 1, binding, 'revision-1');
-    const mipmaps = vi.mocked(gl.generateMipmap);
+    const reductions = () => vi.mocked(gl.uniform1i).mock.calls.filter(
+      ([location]) => (location as unknown as { name: string })?.name === 'uInputOffsetY'
+    );
 
     renderer.render(state);
-    expect(mipmaps).toHaveBeenCalledTimes(1);
+    expect(reductions()).toHaveLength(1);
     renderer.render({ ...state, exposureEv: 2, displayGamma: 1.8, panoramaYawDeg: 15 });
-    expect(mipmaps).toHaveBeenCalledTimes(1);
+    expect(reductions()).toHaveLength(1);
     renderer.setDisplaySelectionBindings('session-1', 0, 1, 1, binding, 'revision-2');
     renderer.render(state);
-    expect(mipmaps).toHaveBeenCalledTimes(2);
+    expect(reductions()).toHaveLength(2);
     renderer.render({ ...state, maskInvalidStokesVectors: false });
-    expect(mipmaps).toHaveBeenCalledTimes(3);
+    expect(reductions()).toHaveLength(3);
 
     const otherSelection = createStokesSelection('aolp');
     const otherBinding = buildDisplaySourceBinding(layer, otherSelection);
     renderer.setDisplaySelectionBindings('session-1', 0, 1, 1, otherBinding, 'revision-2');
     renderer.render({ ...state, displaySelection: otherSelection });
-    expect(mipmaps).toHaveBeenCalledTimes(4);
+    expect(reductions()).toHaveLength(4);
 
     gl.deleteTexture.mockClear();
     renderer.discardLayerSourceTextures('session-1', 0);
-    // Four baked radiance textures and two accumulation targets are discarded.
-    expect(gl.deleteTexture).toHaveBeenCalledTimes(getDisplaySourceBindingChannelNames(binding).length + 6);
+    // Four radiance/hierarchy pairs and two accumulation targets are discarded.
+    expect(gl.deleteTexture).toHaveBeenCalledTimes(getDisplaySourceBindingChannelNames(binding).length + 10);
     renderer.ensureLayerChannelsResident('session-1', 0, 1, 1, layer, getDisplaySourceBindingChannelNames(binding));
     renderer.setDisplaySelectionBindings('session-1', 0, 1, 1, binding, 'revision-1');
     renderer.render(state);
-    expect(mipmaps).toHaveBeenCalledTimes(5);
+    expect(reductions()).toHaveLength(5);
     gl.deleteTexture.mockClear();
     renderer.dispose();
     // Shared textures, the new bake, two accumulation targets, and the material LUT.
@@ -429,9 +431,10 @@ describe('gl image renderer', () => {
       { channelName: 'Z', textureBytes: 8, materializedBytes: 8, resourceKind: 'source-texture' },
       { channelName: 'A', textureBytes: 8, materializedBytes: 8, resourceKind: 'source-texture' }
     ]);
-    expect(texImageCallsAfterFirstUpload).toBe(6);
-    expect(gl.texImage2D).toHaveBeenCalledTimes(8);
-    expect(gl.createTexture).toHaveBeenCalledTimes(8);
+    // No environment textures are allocated until path tracing starts.
+    expect(texImageCallsAfterFirstUpload).toBe(5);
+    expect(gl.texImage2D).toHaveBeenCalledTimes(7);
+    expect(gl.createTexture).toHaveBeenCalledTimes(7);
   });
 
   it('uploads interleaved source textures from lazily materialized dense channel buffers', () => {
@@ -451,13 +454,13 @@ describe('gl image renderer', () => {
       { channelName: 'B', textureBytes: 8, materializedBytes: 8, resourceKind: 'source-texture' }
     ]);
     expect(__debugGetMaterializedChannelCount(layer)).toBe(3);
-    expect(gl.texImage2D.mock.calls[3]?.[8]).toBe(
+    expect(gl.texImage2D.mock.calls[2]?.[8]).toBe(
       getChannelDenseArray(layer, 'R')
     );
-    expect(gl.texImage2D.mock.calls[4]?.[8]).toBe(
+    expect(gl.texImage2D.mock.calls[3]?.[8]).toBe(
       getChannelDenseArray(layer, 'G')
     );
-    expect(gl.texImage2D.mock.calls[5]?.[8]).toBe(
+    expect(gl.texImage2D.mock.calls[4]?.[8]).toBe(
       getChannelDenseArray(layer, 'B')
     );
   });
@@ -833,7 +836,7 @@ describe('gl image renderer', () => {
     renderer.dispose();
     renderer.dispose();
 
-    expect(gl.deleteTexture).toHaveBeenCalledTimes(3);
+    expect(gl.deleteTexture).toHaveBeenCalledTimes(2);
     expect(gl.deleteProgram).toHaveBeenCalledTimes(1);
     expect(gl.deleteVertexArray).toHaveBeenCalledTimes(1);
   });
@@ -1377,22 +1380,11 @@ describe('gl image renderer', () => {
       buildDisplaySourceBinding(layer, state.displaySelection),
       'revision-1'
     );
-    renderer.setEnvironmentImportanceSampling({
-      projection: 'equirectangular',
-      gridWidth: 2,
-      gridHeight: 1,
-      entryCount: 2,
-      rgba32f: new Float32Array([
-        1, 0, 0.5, 0,
-        1, 1, 0.5, 0
-      ])
-    });
-
     expect(renderer.render(state)).toBe(true);
     expect(readRootPathTracingSampleCount(renderer)).toBe(1);
     expect(lastUniform1iValue(gl, 'uPathTracingMaxBounces')).toBe(6);
     expect(lastUniform2iValue(gl, 'uEnvironmentImportanceGridSize')).toEqual([2, 1]);
-    expect(lastUniform1iValue(gl, 'uEnvironmentImportanceEntryCount')).toBe(2);
+    expect(lastUniform1iValue(gl, 'uEnvironmentImportanceEntryCount')).toBe(1);
     expect(renderer.render(state)).toBe(true);
     expect(readRootPathTracingSampleCount(renderer)).toBe(2);
 
@@ -1460,7 +1452,6 @@ describe('gl image renderer', () => {
     expect(gl.drawBuffers).toHaveBeenCalledTimes(2);
     expect(gl.drawBuffers).toHaveBeenCalledWith([0, 1, 2, 3].map(index => gl.COLOR_ATTACHMENT0 + index));
     expect(lastUniform1iValue(gl, 'uEnvironmentPolarized')).toBe(1);
-    expect(lastUniform1iValue(gl, 'uEnvironmentImportanceProjection')).toBe(2);
     const source = renderState.activePolarizedEnvironment!;
     const environment = renderState.environmentRadianceCache.getOrCreatePolarized(source.sourceKey, source);
 
@@ -1836,7 +1827,7 @@ describe('gl image renderer', () => {
     expect(lastUniform1fValue(gl, 'uPanoramaPitchDeg')).toBeCloseTo(clampPanoramaProjectionPitch(90), 7);
     expect(lastUniform1fValue(gl, 'uPanoramaHfovDeg')).toBe(90);
     expect(lastUniform1iValue(gl, 'uPanoramaDisplayMode')).toBeUndefined();
-    expect(lastUniform1iValue(gl, 'uSourceTextureMipmapsAvailable')).toBe(1);
+    expect(lastUniform1iValue(gl, 'uEnvironmentLinearFiltering')).toBe(1);
     expect(lastUniform1iValue(gl, 'uPathTracingMaxBounces')).toBe(6);
     expect(lastUniform3fValue(gl, 'uEnvironmentSphereDiffuseReflectance')).toEqual([
       0.2,
@@ -2371,6 +2362,7 @@ function createWebGlContextMock(options: {
     texParameteri: vi.fn(),
     texImage2D: vi.fn(),
     generateMipmap: vi.fn(),
+    copyTexSubImage2D: vi.fn(),
     useProgram: vi.fn(),
     uniform1i: vi.fn(),
     uniform1iv: vi.fn(),

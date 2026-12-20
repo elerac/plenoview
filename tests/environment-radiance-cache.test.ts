@@ -4,21 +4,26 @@ import { createPlanarChannelStorage } from '../src/channel-storage';
 import type { PolarizedEnvironmentSource } from '../src/rendering/gl-image-renderer/environment-polarization';
 import type { DecodedLayer } from '../src/types';
 
+const reduce = {
+  program: {} as WebGLProgram,
+  uniforms: { inputTexture: {}, inputSize: {}, sourceSize: {}, inputOffsetY: {} }
+};
+
 describe('environment radiance cache', () => {
   it('bakes each source revision once and rebakes changed dimensions', () => {
     const { cache, gl } = createHarness();
     const bake = vi.fn();
-    const first = cache.getOrCreate('session:0:rgb:1', 8, 4, bake);
+    const first = cache.getOrCreate('session:0:rgb:1', 8, 4, bake, reduce);
 
-    expect(cache.getOrCreate('session:0:rgb:1', 8, 4, bake)).toBe(first);
+    expect(cache.getOrCreate('session:0:rgb:1', 8, 4, bake, reduce)).toBe(first);
     expect(bake).toHaveBeenCalledTimes(1);
-    const revision = cache.getOrCreate('session:0:rgb:2', 8, 4, bake);
+    const revision = cache.getOrCreate('session:0:rgb:2', 8, 4, bake, reduce);
     expect(revision.texture).not.toBe(first.texture);
-    const resized = cache.getOrCreate('session:0:rgb:2', 16, 8, bake);
+    const resized = cache.getOrCreate('session:0:rgb:2', 16, 8, bake, reduce);
     expect(resized.texture).not.toBe(revision.texture);
     expect(gl.deleteTexture).toHaveBeenCalledWith(revision.texture);
     expect(bake).toHaveBeenCalledTimes(3);
-    expect(gl.texImage2D).toHaveBeenLastCalledWith(
+    expect(gl.texImage2D).toHaveBeenCalledWith(
       gl.TEXTURE_2D, 0, gl.RGBA32F, 16, 8, 0, gl.RGBA, gl.FLOAT, null
     );
   });
@@ -26,60 +31,62 @@ describe('environment radiance cache', () => {
   it('invalidates a session or layer prefix and disposes all remaining textures once', () => {
     const { cache, gl } = createHarness();
     const bake = vi.fn();
-    const a = cache.getOrCreate('session-a:0:1', 8, 4, bake);
-    const b = cache.getOrCreate('session-a:1:1', 8, 4, bake);
-    const c = cache.getOrCreate('session-b:0:1', 8, 4, bake);
+    const a = cache.getOrCreate('session-a:0:1', 4, 4, bake, reduce);
+    const b = cache.getOrCreate('session-a:1:1', 4, 4, bake, reduce);
+    const c = cache.getOrCreate('session-b:0:1', 4, 4, bake, reduce);
 
     cache.deleteByPrefix('session-a:0:');
-    expect(gl.deleteTexture).toHaveBeenCalledTimes(1);
+    expect(gl.deleteTexture).toHaveBeenCalledTimes(2);
     expect(gl.deleteTexture).toHaveBeenCalledWith(a.texture);
+    expect(gl.deleteTexture).toHaveBeenCalledWith(a.importanceTexture);
     cache.deleteByPrefix('session-a:');
-    expect(gl.deleteTexture).toHaveBeenLastCalledWith(b.texture);
-    expect(cache.getOrCreate('session-b:0:1', 8, 4, bake)).toBe(c);
+    expect(gl.deleteTexture).toHaveBeenCalledWith(b.texture);
+    expect(cache.getOrCreate('session-b:0:1', 4, 4, bake, reduce)).toBe(c);
     cache.dispose();
     cache.dispose();
-    expect(gl.deleteTexture).toHaveBeenCalledTimes(3);
-    expect(gl.deleteTexture).toHaveBeenLastCalledWith(c.texture);
-    expect(() => cache.getOrCreate('new', 8, 4, bake)).toThrow('disposed');
+    expect(gl.deleteTexture).toHaveBeenCalledTimes(6);
+    expect(gl.deleteTexture).toHaveBeenCalledWith(c.texture);
+    expect(() => cache.getOrCreate('new', 4, 4, bake, reduce)).toThrow('disposed');
   });
 
   it('can clear without disposing the cache', () => {
     const { cache, gl } = createHarness();
     const bake = vi.fn();
-    const first = cache.getOrCreate('source', 8, 4, bake);
+    const first = cache.getOrCreate('source', 4, 4, bake, reduce);
     cache.clear();
     expect(gl.deleteTexture).toHaveBeenCalledWith(first.texture);
-    expect(cache.getOrCreate('source', 8, 4, bake).texture).not.toBe(first.texture);
+    expect(cache.getOrCreate('source', 4, 4, bake, reduce).texture).not.toBe(first.texture);
   });
 
   it('evicts the least recently used selection before exceeding the budget', () => {
     const { cache, gl } = createHarness({ smooth: false });
     const bake = vi.fn();
-    // Each RGBA32F texture occupies 64 MiB without mipmaps.
-    const a = cache.getOrCreate('a', 2048, 2048, bake);
-    const b = cache.getOrCreate('b', 2048, 2048, bake);
-    cache.getOrCreate('a', 2048, 2048, bake);
-    cache.getOrCreate('c', 2048, 2048, bake);
+    // Each radiance and hierarchy pair fits twice, but not three times.
+    const a = cache.getOrCreate('a', 2048, 1536, bake, reduce);
+    const b = cache.getOrCreate('b', 2048, 1536, bake, reduce);
+    cache.getOrCreate('a', 2048, 1536, bake, reduce);
+    cache.getOrCreate('c', 2048, 1536, bake, reduce);
 
-    expect(gl.deleteTexture).toHaveBeenCalledTimes(1);
+    expect(gl.deleteTexture).not.toHaveBeenCalledWith(a.texture);
+    expect(gl.deleteTexture).toHaveBeenCalledWith(b.importanceTexture);
     expect(gl.deleteTexture).toHaveBeenCalledWith(b.texture);
-    expect(cache.getOrCreate('a', 2048, 2048, bake)).toBe(a);
+    expect(cache.getOrCreate('a', 2048, 1536, bake, reduce)).toBe(a);
     expect(bake).toHaveBeenCalledTimes(3);
   });
 
-  it('counts mipmap memory and retains one oversized image', () => {
+  it('counts hierarchy memory and retains one oversized image', () => {
     const { cache, gl } = createHarness();
     const bake = vi.fn();
-    const a = cache.getOrCreate('a', 2048, 2048, bake);
-    const b = cache.getOrCreate('b', 2048, 2048, bake);
-    // The two base levels alone fit, but both complete mip chains do not.
-    expect(gl.deleteTexture).toHaveBeenCalledTimes(1);
+    const a = cache.getOrCreate('a', 2048, 2048, bake, reduce);
+    const b = cache.getOrCreate('b', 2048, 2048, bake, reduce);
+    // The two base levels alone fit, but both hierarchies do not.
+    expect(gl.deleteTexture).toHaveBeenCalledWith(a.importanceTexture);
     expect(gl.deleteTexture).toHaveBeenCalledWith(a.texture);
-    const large = cache.getOrCreate('large', 4096, 4096, bake);
-    expect(gl.deleteTexture).toHaveBeenLastCalledWith(b.texture);
-    expect(cache.getOrCreate('large', 4096, 4096, bake)).toBe(large);
-    cache.getOrCreate('small', 8, 4, bake);
-    expect(gl.deleteTexture).toHaveBeenLastCalledWith(large.texture);
+    const large = cache.getOrCreate('large', 4096, 4096, bake, reduce);
+    expect(gl.deleteTexture).toHaveBeenCalledWith(b.texture);
+    expect(cache.getOrCreate('large', 4096, 4096, bake, reduce)).toBe(large);
+    cache.getOrCreate('small', 8, 4, bake, reduce);
+    expect(gl.deleteTexture).toHaveBeenCalledWith(large.texture);
   });
 
   it('bakes the entire source on a separate texture unit and restores render state', () => {
@@ -95,27 +102,39 @@ describe('environment radiance cache', () => {
       gl.activeTexture(gl.TEXTURE0 + 2);
       gl.viewport(1, 2, 3, 4);
       gl.scissor(5, 6, 7, 8);
-    });
+    }, reduce);
 
     expect(snapshot(state)).toEqual(before);
     expect(gl.deleteFramebuffer).toHaveBeenCalledTimes(1);
-    expect(gl.generateMipmap).toHaveBeenCalledTimes(1);
-    expect(gl.generateMipmap).toHaveBeenCalledWith(gl.TEXTURE_2D);
+    expect(gl.generateMipmap).not.toHaveBeenCalled();
+    expect(gl.drawArrays).toHaveBeenCalledTimes(2);
+    expect(gl.copyTexSubImage2D).toHaveBeenCalledWith(gl.TEXTURE_2D, 0, 0, 2, 0, 0, 1, 1);
   });
 
   it('restores disabled scissor testing too', () => {
     const { cache, gl, state } = createHarness();
     state.scissorEnabled = false;
     const before = snapshot(state);
-    cache.getOrCreate('source', 8, 4, () => gl.enable(gl.SCISSOR_TEST));
+    cache.getOrCreate('source', 8, 4, () => gl.enable(gl.SCISSOR_TEST), reduce);
     expect(snapshot(state)).toEqual(before);
   });
 
-  it('uses HDR mipmaps when supported and nearest sampling otherwise', () => {
+  it('packs a reflection guide beside the root without an extra pass or allocation', () => {
+    const { cache, gl } = createHarness();
+    const result = cache.getOrCreate('source', 4096, 2048, vi.fn(), reduce);
+    expect(gl.uniform2i).toHaveBeenCalledWith(reduce.uniforms.sourceSize, 4096, 2048);
+    expect(gl.createTexture).toHaveBeenCalledTimes(3); // radiance, atlas, scratch
+    expect(gl.drawArrays).toHaveBeenCalledTimes(result.importanceEntryCount);
+    expect(gl.copyTexSubImage2D).toHaveBeenLastCalledWith(
+      gl.TEXTURE_2D, 0, 0, result.importanceTextureSize.height - 1, 0, 0, 2, 1
+    );
+  });
+
+  it('uses linear HDR filtering when supported and nearest sampling otherwise', () => {
     const smooth = createHarness();
-    expect(smooth.cache.getOrCreate('source', 8, 4, vi.fn()).mipmapsAvailable).toBe(true);
+    smooth.cache.getOrCreate('source', 8, 4, vi.fn(), reduce);
     expect(smooth.gl.texParameteri).toHaveBeenCalledWith(
-      smooth.gl.TEXTURE_2D, smooth.gl.TEXTURE_MIN_FILTER, smooth.gl.LINEAR_MIPMAP_LINEAR
+      smooth.gl.TEXTURE_2D, smooth.gl.TEXTURE_MIN_FILTER, smooth.gl.LINEAR
     );
     expect(smooth.gl.texParameteri).toHaveBeenCalledWith(
       smooth.gl.TEXTURE_2D, smooth.gl.TEXTURE_WRAP_S, smooth.gl.REPEAT
@@ -125,7 +144,7 @@ describe('environment radiance cache', () => {
     );
 
     const nearest = createHarness({ smooth: false });
-    expect(nearest.cache.getOrCreate('source', 8, 4, vi.fn()).mipmapsAvailable).toBe(false);
+    nearest.cache.getOrCreate('source', 8, 4, vi.fn(), reduce);
     expect(nearest.gl.generateMipmap).not.toHaveBeenCalled();
     expect(nearest.gl.texParameteri).toHaveBeenCalledWith(
       nearest.gl.TEXTURE_2D, nearest.gl.TEXTURE_MIN_FILTER, nearest.gl.NEAREST
@@ -137,7 +156,7 @@ describe('environment radiance cache', () => {
 
   it('reports unsupported float rendering only when lighting needs a texture', () => {
     const { cache, gl } = createHarness({ floatColorBuffer: false });
-    expect(() => cache.getOrCreate('source', 8, 4, vi.fn())).toThrow('EXT_color_buffer_float');
+    expect(() => cache.getOrCreate('source', 8, 4, vi.fn(), reduce)).toThrow('EXT_color_buffer_float');
     expect(gl.createTexture).not.toHaveBeenCalled();
   });
 
@@ -146,13 +165,24 @@ describe('environment radiance cache', () => {
     const before = snapshot(state);
     const bake = vi.fn();
     gl.checkFramebufferStatus.mockReturnValueOnce(0);
-    expect(() => cache.getOrCreate('source', 8, 4, bake)).toThrow('framebuffer is incomplete');
+    expect(() => cache.getOrCreate('source', 8, 4, bake, reduce)).toThrow('framebuffer is incomplete');
     expect(bake).not.toHaveBeenCalled();
     expect(gl.deleteTexture).toHaveBeenCalledTimes(1);
     expect(gl.deleteFramebuffer).toHaveBeenCalledTimes(1);
     expect(snapshot(state)).toEqual(before);
-    cache.getOrCreate('source', 8, 4, bake);
+    cache.getOrCreate('source', 8, 4, bake, reduce);
     expect(bake).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the atlas, scratch and radiance textures when reduction fails', () => {
+    const { cache, gl, state } = createHarness();
+    const before = snapshot(state);
+    gl.checkFramebufferStatus.mockReturnValueOnce(gl.FRAMEBUFFER_COMPLETE)
+      .mockReturnValueOnce(gl.FRAMEBUFFER_COMPLETE).mockReturnValueOnce(0);
+    expect(() => cache.getOrCreate('source', 8, 4, vi.fn(), reduce)).toThrow('importance framebuffer');
+    expect(gl.deleteTexture).toHaveBeenCalledTimes(3);
+    expect(snapshot(state)).toEqual(before);
+    expect(cache.getOrCreate('source', 8, 4, vi.fn(), reduce).importanceEntryCount).toBe(2);
   });
 
   it('cleans up a failed bake and restores state', () => {
@@ -161,7 +191,7 @@ describe('environment radiance cache', () => {
     expect(() => cache.getOrCreate('source', 8, 4, () => {
       gl.activeTexture(gl.TEXTURE0 + 3);
       throw new Error('bake failed');
-    })).toThrow('bake failed');
+    }, reduce)).toThrow('bake failed');
     expect(gl.deleteTexture).toHaveBeenCalledTimes(1);
     expect(gl.deleteFramebuffer).toHaveBeenCalledTimes(1);
     expect(gl.generateMipmap).not.toHaveBeenCalled();
@@ -172,17 +202,17 @@ describe('environment radiance cache', () => {
     const { cache, gl, state } = createHarness();
     const before = snapshot(state);
     gl.createFramebuffer.mockReturnValueOnce(null);
-    expect(() => cache.getOrCreate('source', 8, 4, vi.fn())).toThrow('Failed to create');
+    expect(() => cache.getOrCreate('source', 8, 4, vi.fn(), reduce)).toThrow('Failed to create');
     expect(gl.deleteTexture).toHaveBeenCalledTimes(1);
     expect(snapshot(state)).toEqual(before);
     gl.createTexture.mockReturnValueOnce(null);
-    expect(() => cache.getOrCreate('source', 8, 4, vi.fn())).toThrow('Failed to create');
+    expect(() => cache.getOrCreate('source', 8, 4, vi.fn(), reduce)).toThrow('Failed to create');
     expect(snapshot(state)).toEqual(before);
   });
 
   it.each([[0, 4], [8, -1], [1.5, 4], [32768, 4]])('rejects invalid dimensions %s × %s', (width, height) => {
     const { cache, gl } = createHarness();
-    expect(() => cache.getOrCreate('source', width, height, vi.fn())).toThrow('dimensions');
+    expect(() => cache.getOrCreate('source', width, height, vi.fn(), reduce)).toThrow('dimensions');
     expect(gl.createTexture).not.toHaveBeenCalled();
   });
 
@@ -193,7 +223,7 @@ describe('environment radiance cache', () => {
     const entry = cache.getOrCreatePolarized('session:0:penvmap', source);
     expect(entry.texture).toBe(entry.textures[0]);
     expect(entry.textures).toHaveLength(4);
-    expect(entry.mipmapsAvailable).toBe(false);
+
     expect(entry.importanceGridSize).toEqual({ width: 2, height: 2 });
     expect(entry.importanceEntryCount).toBe(4);
     expect(entry.importanceTextureSize).toEqual({ width: 8, height: 1 });
@@ -327,6 +357,11 @@ function createHarness({ smooth = true, floatColorBuffer = true } = {}) {
     getError: vi.fn(() => 0),
     framebufferTexture2D: vi.fn(),
     checkFramebufferStatus: vi.fn(() => 26),
+    drawArrays: vi.fn(),
+    useProgram: vi.fn(),
+    uniform1i: vi.fn(),
+    uniform2i: vi.fn(),
+    copyTexSubImage2D: vi.fn(),
     generateMipmap: vi.fn()
   };
   return {

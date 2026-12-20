@@ -1,84 +1,106 @@
-import type { EnvironmentImportanceSamplingTable } from '../../panorama-lighting';
-import { PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT } from './constants';
-import type { GlImageRendererState } from './types';
+import { ENVIRONMENT_RADIANCE_TEXTURE_UNIT } from './constants';
+import type { ProgramBundle } from './types';
 
-const EMPTY_IMPORTANCE_TABLE = new Float32Array([1, 0, 1, 0]);
+export interface EnvironmentReduceUniforms {
+  inputTexture: WebGLUniformLocation;
+  inputSize: WebGLUniformLocation;
+  sourceSize: WebGLUniformLocation;
+  inputOffsetY: WebGLUniformLocation;
+}
 
-export function createEnvironmentImportanceTexture(
-  gl: WebGL2RenderingContext
-): WebGLTexture {
-  const texture = gl.createTexture();
-  if (!texture) {
-    throw new Error('Failed to create environment importance texture.');
+export interface EnvironmentHierarchyLayout {
+  width: number;
+  height: number;
+  levels: { width: number; height: number; y: number }[];
+}
+
+/**
+ * One RGBA node holds four child masses. The first level covers 4×4 source
+ * texels per node, as the final 2×2 is read from the radiance texture itself.
+ * Stack ceil-halved levels with a closed-form Y offset for GLSL traversal.
+ * One guard row per level accommodates odd extents without power-of-two padding.
+ */
+export function environmentHierarchyLayout(width: number, height: number): EnvironmentHierarchyLayout {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new RangeError('Environment radiance dimensions must be positive integers.');
   }
-  gl.activeTexture(gl.TEXTURE0 + PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT);
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(
-    gl.TEXTURE_2D,
-    0,
-    gl.RGBA32F,
-    1,
-    1,
-    0,
-    gl.RGBA,
-    gl.FLOAT,
-    EMPTY_IMPORTANCE_TABLE
-  );
-  return texture;
+  const baseWidth = Math.ceil(width / 4);
+  const baseHeight = Math.ceil(height / 4);
+  const levels: EnvironmentHierarchyLayout['levels'] = [];
+  let w = baseWidth, h = baseHeight;
+  for (;;) {
+    const i = levels.length;
+    const y = 2 * baseHeight - ((2 * baseHeight) >> i) + i;
+    levels.push({ width: w, height: h, y });
+    if (w === 1 && h === 1) return { width: baseWidth, height: y + 1, levels };
+    w = Math.ceil(w / 2);
+    h = Math.ceil(h / 2);
+  }
 }
 
-export function setEnvironmentImportanceTexture(
-  state: GlImageRendererState,
-  table: EnvironmentImportanceSamplingTable
-): void {
-  const gl = state.gl;
-  const maxTextureSize = Math.max(1, gl.getParameter(gl.MAX_TEXTURE_SIZE) as number);
-  const textureWidth = Math.max(1, Math.min(table.entryCount, maxTextureSize));
-  const textureHeight = Math.max(1, Math.ceil(table.entryCount / textureWidth));
-  const upload = textureWidth * textureHeight * 4 === table.rgba32f.length
-    ? table.rgba32f
-    : padImportanceTable(table.rgba32f, textureWidth * textureHeight * 4);
+/** Called inside the radiance bake with its FBO, VAO and texture unit active. */
+export function buildEnvironmentHierarchy(
+  gl: WebGL2RenderingContext,
+  reduce: ProgramBundle<EnvironmentReduceUniforms>,
+  radiance: WebGLTexture,
+  width: number,
+  height: number,
+  layout: EnvironmentHierarchyLayout
+): WebGLTexture {
+  function allocate(w: number, h: number): WebGLTexture {
+    const texture = gl.createTexture();
+    if (!texture) throw new Error('Failed to create the environment importance texture.');
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
+    return texture;
+  }
 
-  gl.activeTexture(gl.TEXTURE0 + PATH_TRACING_ENVIRONMENT_TABLE_TEXTURE_UNIT);
-  gl.bindTexture(gl.TEXTURE_2D, state.environmentImportanceTexture);
-  gl.texImage2D(
-    gl.TEXTURE_2D,
-    0,
-    gl.RGBA32F,
-    textureWidth,
-    textureHeight,
-    0,
-    gl.RGBA,
-    gl.FLOAT,
-    upload
-  );
-  state.environmentImportanceTextureSize = {
-    width: textureWidth,
-    height: textureHeight
-  };
-  state.environmentImportanceGridSize = {
-    width: table.gridWidth,
-    height: table.gridHeight
-  };
-  state.environmentImportanceEntryCount = table.entryCount;
-  state.environmentImportanceProjection = table.projection === 'cubemap-cross' ? 1 : 0;
-}
+  function attach(texture: WebGLTexture): void {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      throw new Error('The environment importance framebuffer is incomplete.');
+    }
+  }
 
-export function clearEnvironmentImportanceTextureState(
-  state: GlImageRendererState
-): void {
-  state.environmentImportanceTextureSize = { width: 1, height: 1 };
-  state.environmentImportanceGridSize = { width: 1, height: 1 };
-  state.environmentImportanceEntryCount = 0;
-  state.environmentImportanceProjection = 0;
-}
-
-function padImportanceTable(source: Float32Array, length: number): Float32Array {
-  const padded = new Float32Array(length);
-  padded.set(source.subarray(0, length));
-  return padded;
+  const atlas = allocate(layout.width, layout.height);
+  let scratch: WebGLTexture | null = null;
+  try {
+    // Render the largest level directly. Higher levels read the atlas, so use
+    // a single smaller render target to avoid a WebGL texture feedback loop.
+    attach(atlas);
+    gl.useProgram(reduce.program);
+    gl.uniform1i(reduce.uniforms.inputTexture, ENVIRONMENT_RADIANCE_TEXTURE_UNIT);
+    gl.uniform2i(reduce.uniforms.sourceSize, width, height);
+    gl.bindTexture(gl.TEXTURE_2D, radiance);
+    gl.uniform2i(reduce.uniforms.inputSize, width, height);
+    gl.uniform1i(reduce.uniforms.inputOffsetY, -1);
+    const [first, second] = layout.levels;
+    gl.viewport(0, 0, first.width, first.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (second) {
+      scratch = allocate(second.width, second.height);
+      attach(scratch);
+      gl.bindTexture(gl.TEXTURE_2D, atlas);
+      for (let i = 1; i < layout.levels.length; ++i) {
+        const prev = layout.levels[i - 1];
+        const level = layout.levels[i];
+        gl.uniform2i(reduce.uniforms.inputSize, prev.width, prev.height);
+        gl.uniform1i(reduce.uniforms.inputOffsetY, prev.y);
+        // The final pass can write the dominant light beside the root, using
+        // the same scratch texture and copy. Tiny maps have no spare column.
+        const columns = i === layout.levels.length - 1 && second.width >= 2 ? 2 : level.width;
+        gl.viewport(0, 0, columns, level.height);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, level.y, 0, 0, columns, level.height);
+      }
+    }
+    return atlas;
+  } catch (error) {
+    gl.deleteTexture(atlas);
+    throw error;
+  } finally {
+    if (scratch) gl.deleteTexture(scratch);
+  }
 }

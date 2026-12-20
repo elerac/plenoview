@@ -11,12 +11,10 @@ uniform sampler2D uPathTracingPreviousTexture;
 uniform sampler2D uEnvironmentImportanceTexture;
 uniform ivec2 uEnvironmentImportanceTextureSize;
 uniform ivec2 uEnvironmentImportanceGridSize;
+// RGB uses the number of quadtree levels, penvmap the number of alias entries.
 uniform int uEnvironmentImportanceEntryCount;
-uniform int uEnvironmentImportanceProjection;
 
 const int PATH_TRACING_PASS_ACCUMULATE = 1;
-const int ENVIRONMENT_IMPORTANCE_PROJECTION_CUBEMAP = 1;
-const int ENVIRONMENT_IMPORTANCE_PROJECTION_PENVMAP = 2;
 
 uint pathTracingHash(uint value) {
   uint state = value * 747796405u + 2891336453u;
@@ -44,20 +42,8 @@ vec2 nextPathTracingRandom2(inout uint state) {
   return vec2(nextPathTracingRandom(state), nextPathTracingRandom(state));
 }
 
-vec4 readEnvironmentImportanceEntry(int index) {
+vec4 readPenvmapImportanceTexel(int offset) {
   int width = max(uEnvironmentImportanceTextureSize.x, 1);
-  int safeIndex = clamp(index, 0, max(uEnvironmentImportanceEntryCount - 1, 0));
-  if (uEnvironmentImportanceProjection == ENVIRONMENT_IMPORTANCE_PROJECTION_PENVMAP) safeIndex *= 2;
-  return texelFetch(
-    uEnvironmentImportanceTexture,
-    ivec2(safeIndex - (safeIndex / width) * width, safeIndex / width),
-    0
-  );
-}
-
-vec4 readPenvmapImportanceCorners(int index) {
-  int width = max(uEnvironmentImportanceTextureSize.x, 1);
-  int offset = 2 * index + 1;
   return texelFetch(uEnvironmentImportanceTexture, ivec2(offset % width, offset / width), 0);
 }
 
@@ -92,87 +78,139 @@ vec3 cubemapImportanceDirection(int faceIndex, vec2 local) {
   return normalize(vec3(local.x, 1.0, -local.y));
 }
 
-void resolveCubemapImportanceFace(
-  vec3 direction,
-  out int faceIndex,
-  out vec2 local
-) {
-  vec3 ray = normalize(direction);
-  vec3 absoluteRay = abs(ray);
-  if (absoluteRay.z >= absoluteRay.x && absoluteRay.z >= absoluteRay.y) {
-    if (ray.z >= 0.0) {
-      faceIndex = 2;
-      local = vec2(ray.x, ray.y) / absoluteRay.z;
-    } else {
-      faceIndex = 4;
-      local = vec2(-ray.x, ray.y) / absoluteRay.z;
-    }
-    return;
-  }
-  if (absoluteRay.x >= absoluteRay.y) {
-    if (ray.x >= 0.0) {
-      faceIndex = 3;
-      local = vec2(-ray.z, ray.y) / absoluteRay.x;
-    } else {
-      faceIndex = 1;
-      local = vec2(ray.z, ray.y) / absoluteRay.x;
-    }
-    return;
-  }
-  if (ray.y >= 0.0) {
-    faceIndex = 5;
-    local = vec2(ray.x, -ray.z) / absoluteRay.y;
+const float RGB_ENVIRONMENT_UNIFORM_MIX = 0.02;
+const float UNIFORM_SPHERE_PDF = 1.0 / (4.0 * PI);
+
+// Each atlas texel stores the four child masses of a (4 << level) square.
+// The final 2x2 is already in the alpha channel of the radiance texture.
+vec4 rgbImportanceNode(ivec2 node, int level) {
+  int twiceHeight = 2 * ((uEnvironmentImportanceGridSize.y + 3) >> 2);
+  node.y += twiceHeight - (twiceHeight >> level) + level;
+  return texelFetch(uEnvironmentImportanceTexture, node, 0);
+}
+
+vec4 rgbImportanceLeaves(ivec2 p) {
+  bvec2 valid = lessThan(p + 1, uEnvironmentImportanceGridSize);
+  return vec4(
+    texelFetch(uEnvironmentRadianceTexture, p, 0).a,
+    valid.x ? texelFetch(uEnvironmentRadianceTexture, p + ivec2(1, 0), 0).a : 0.0,
+    valid.y ? texelFetch(uEnvironmentRadianceTexture, p + ivec2(0, 1), 0).a : 0.0,
+    all(valid) ? texelFetch(uEnvironmentRadianceTexture, p + ivec2(1, 1), 0).a : 0.0
+  );
+}
+
+ivec2 sampleRgbChild(vec4 weights, inout uint randomState) {
+  // A fresh draw per level keeps small probabilities representable even in
+  // large HDR maps. uint-to-float rounding can otherwise return exactly 1.
+  float u = min(nextPathTracingRandom(randomState), 0.99999994);
+  vec2 rows = weights.xz + weights.yw;
+  float selector = u * (rows.x + rows.y);
+  bool bottom = selector >= rows.x;
+  bool right = selector >= (bottom ? rows.x + weights.z : weights.x);
+  return ivec2(right, bottom);
+}
+
+// Half the row's span in sin(latitude). The sine product stays accurate
+// near the poles, where subtracting two nearly equal cosines loses precision.
+float rgbLatitudeSpan(int poleRow, int height) {
+  float stepAngle = 0.5 * PI / float(height);
+  return sin(stepAngle) * sin(float(2 * poleRow + 1) * stepAngle);
+}
+
+float rgbEnvironmentPdf(vec3 direction, float total) {
+  if (!(total > 0.0) || !isFiniteValue(total)) return UNIFORM_SPHERE_PDF;
+  ivec2 size = uEnvironmentImportanceGridSize;
+  float density;
+  if (usesCubemapCrossProjection()) {
+    ivec2 face;
+    vec2 local;
+    resolveCubemapFaceAndLocal(direction, face, local);
+    int side = size.x / 4;
+    ivec2 pixel = face * side + clamp(ivec2((0.5 * local + 0.5) * float(side)), ivec2(0), ivec2(side - 1));
+    float mass = texelFetch(uEnvironmentRadianceTexture, pixel, 0).a;
+    // Uniform sampling in the texel's face plane, converted to solid angle.
+    float r2 = 1.0 + dot(local, local);
+    density = (mass / total) * r2 * sqrt(r2) * (0.25 * float(side * side));
   } else {
-    faceIndex = 0;
-    local = vec2(ray.x, ray.z) / absoluteRay.y;
+    vec2 uv = equirectangularDirectionToUv(direction);
+    if (uEnvironmentLinearFiltering) {
+      float mass = textureLod(uEnvironmentRadianceTexture, uv, 0.0).a;
+      float sine = max(length(direction.xz), 1.0e-9);
+      density = (mass / total) * float(size.x * size.y) / (2.0 * PI * PI * sine);
+    } else {
+      ivec2 pixel = min(ivec2(uv * vec2(size)), size - 1);
+      int poleRow = min(pixel.y, size.y - 1 - pixel.y);
+      float solidAngle = (4.0 * PI / float(size.x)) * rgbLatitudeSpan(poleRow, size.y);
+      density = (texelFetch(uEnvironmentRadianceTexture, pixel, 0).a / total) / solidAngle;
+    }
   }
+  return mix(density, UNIFORM_SPHERE_PDF, RGB_ENVIRONMENT_UNIFORM_MIX);
 }
 
 float environmentImportancePdf(vec3 direction) {
-  if (uEnvironmentImportanceEntryCount <= 0) {
-    return 1.0 / (4.0 * PI);
+  if (uEnvironmentImportanceEntryCount <= 0) return UNIFORM_SPHERE_PDF;
+  if (!uEnvironmentPolarized) {
+    vec4 root = rgbImportanceNode(ivec2(0), uEnvironmentImportanceEntryCount - 1);
+    return rgbEnvironmentPdf(direction, (root.x + root.y) + (root.z + root.w));
   }
 
   int gridWidth = max(uEnvironmentImportanceGridSize.x, 1);
   int gridHeight = max(uEnvironmentImportanceGridSize.y, 1);
-  if (uEnvironmentImportanceProjection == ENVIRONMENT_IMPORTANCE_PROJECTION_PENVMAP) {
-    vec3 localDirection = viewerToPenvmap(normalize(direction));
-    vec2 uv = penvmapDirectionToUv(localDirection);
-    vec2 grid = vec2(fract(uv.x - 0.5 / float(gridWidth)), uv.y) * vec2(gridWidth, gridHeight);
-    ivec2 cell = min(ivec2(grid), ivec2(gridWidth - 1, gridHeight - 1));
-    float density = bilinearImportanceDensity(readPenvmapImportanceCorners(cell.y * gridWidth + cell.x), grid - vec2(cell));
-    float sine = length(localDirection.xz);
-    return density / (2.0 * PI * PI * max(sine, 1.0e-7));
+  vec3 localDirection = viewerToPenvmap(normalize(direction));
+  vec2 uv = penvmapDirectionToUv(localDirection);
+  vec2 grid = vec2(fract(uv.x - 0.5 / float(gridWidth)), uv.y) * vec2(gridWidth, gridHeight);
+  ivec2 cell = min(ivec2(grid), ivec2(gridWidth - 1, gridHeight - 1));
+  vec4 corners = readPenvmapImportanceTexel(2 * (cell.y * gridWidth + cell.x) + 1);
+  float density = bilinearImportanceDensity(corners, grid - vec2(cell));
+  float sine = length(localDirection.xz);
+  return density / (2.0 * PI * PI * max(sine, 1.0e-7));
+}
+
+vec3 sampleUniformEnvironment(inout uint randomState) {
+  vec2 sampleValue = nextPathTracingRandom2(randomState);
+  float y = 1.0 - 2.0 * sampleValue.x;
+  float radial = sqrt(max(0.0, 1.0 - y * y));
+  float azimuth = 2.0 * PI * sampleValue.y;
+  return vec3(sin(azimuth) * radial, y, cos(azimuth) * radial);
+}
+
+vec3 sampleRgbEnvironment(vec4 root, inout uint randomState) {
+  ivec2 node = sampleRgbChild(root, randomState);
+  for (int level = uEnvironmentImportanceEntryCount - 2; level >= 0; --level) {
+    node = 2 * node + sampleRgbChild(rgbImportanceNode(node, level), randomState);
   }
-  if (uEnvironmentImportanceProjection == ENVIRONMENT_IMPORTANCE_PROJECTION_CUBEMAP) {
-    int faceIndex;
-    vec2 local;
-    resolveCubemapImportanceFace(direction, faceIndex, local);
-    ivec2 cell = ivec2(clamp(
-      floor((local * 0.5 + 0.5) * vec2(gridWidth, gridHeight)),
-      vec2(0.0),
-      vec2(gridWidth - 1, gridHeight - 1)
-    ));
-    int index = faceIndex * gridWidth * gridHeight + cell.y * gridWidth + cell.x;
-    float probabilityMass = max(readEnvironmentImportanceEntry(index).b, 0.0);
-    float localStepX = 2.0 / float(gridWidth);
-    float localStepY = 2.0 / float(gridHeight);
-    float lengthCubed = pow(1.0 + dot(local, local), 1.5);
-    return probabilityMass * lengthCubed / (localStepX * localStepY);
+  ivec2 pixel = 2 * node + sampleRgbChild(rgbImportanceLeaves(2 * node), randomState);
+  ivec2 size = uEnvironmentImportanceGridSize;
+  vec2 jitter = nextPathTracingRandom2(randomState);
+  if (usesCubemapCrossProjection()) {
+    int side = size.x / 4;
+    ivec2 face = pixel / side;
+    int faceIndex = face.y == 1 ? face.x + 1 : (face.y == 0 ? 0 : 5);
+    vec2 local = (vec2(pixel - face * side) + jitter) * (2.0 / float(side)) - 1.0;
+    return cubemapImportanceDirection(faceIndex, local);
   }
 
-  vec2 uv = equirectangularDirectionToUv(direction);
-  ivec2 cell = ivec2(
-    min(int(floor(uv.x * float(gridWidth))), gridWidth - 1),
-    min(int(floor(uv.y * float(gridHeight))), gridHeight - 1)
-  );
-  int index = cell.y * gridWidth + cell.x;
-  float probabilityMass = max(readEnvironmentImportanceEntry(index).b, 0.0);
-  float latitudeLower = (float(cell.y) / float(gridHeight) - 0.5) * PI;
-  float latitudeUpper = (float(cell.y + 1) / float(gridHeight) - 0.5) * PI;
-  float solidAngle = (2.0 * PI / float(gridWidth)) *
-    (sin(latitudeUpper) - sin(latitudeLower));
-  return probabilityMass / max(solidAngle, 1.0e-10);
+  int poleRow = min(pixel.y, size.y - 1 - pixel.y);
+  float radial, vertical;
+  if (uEnvironmentLinearFiltering) {
+    // Two uniforms give the tent kernel of GL_LINEAR. Reflect the extension
+    // beyond either pole to match CLAMP_TO_EDGE; longitude wraps naturally.
+    jitter += nextPathTracingRandom2(randomState) - 0.5;
+    float distance = abs(float(poleRow) + jitter.y);
+    // A one-row image can overrun either pole from the same row.
+    if (size.y == 1) distance = min(distance, 2.0 - distance);
+    float theta = distance * (PI / float(size.y));
+    radial = sin(theta);
+    vertical = cos(theta);
+  } else {
+    // Uniform in solid angle using sin(theta/2)^2 from the nearest pole.
+    float s = sin(float(poleRow) * (0.5 * PI / float(size.y)));
+    float t = s * s + jitter.y * rgbLatitudeSpan(poleRow, size.y);
+    radial = 2.0 * sqrt(max(0.0, t * (1.0 - t)));
+    vertical = 1.0 - 2.0 * t;
+  }
+  float longitude = ((float(pixel.x) + jitter.x) / float(size.x) - 0.5) * 2.0 * PI;
+  return vec3(sin(longitude) * radial, pixel.y == poleRow ? -vertical : vertical, cos(longitude) * radial);
 }
 
 bool sampleEnvironmentImportance(
@@ -181,13 +219,20 @@ bool sampleEnvironmentImportance(
   out float pdf
 ) {
   if (uEnvironmentImportanceEntryCount <= 0) {
-    vec2 sampleValue = nextPathTracingRandom2(randomState);
-    float y = 1.0 - 2.0 * sampleValue.x;
-    float radial = sqrt(max(0.0, 1.0 - y * y));
-    float azimuth = 2.0 * PI * sampleValue.y;
-    direction = vec3(sin(azimuth) * radial, y, cos(azimuth) * radial);
-    pdf = 1.0 / (4.0 * PI);
+    direction = sampleUniformEnvironment(randomState);
+    pdf = UNIFORM_SPHERE_PDF;
     return true;
+  }
+  if (!uEnvironmentPolarized) {
+    vec4 root = rgbImportanceNode(ivec2(0), uEnvironmentImportanceEntryCount - 1);
+    float total = (root.x + root.y) + (root.z + root.w);
+    if (!(total > 0.0) || !isFiniteValue(total) || nextPathTracingRandom(randomState) < RGB_ENVIRONMENT_UNIFORM_MIX) {
+      direction = sampleUniformEnvironment(randomState);
+    } else {
+      direction = sampleRgbEnvironment(root, randomState);
+    }
+    pdf = rgbEnvironmentPdf(direction, total);
+    return pdf > 0.0 && isFiniteValue(pdf);
   }
 
   float selector = nextPathTracingRandom(randomState) *
@@ -196,7 +241,7 @@ bool sampleEnvironmentImportance(
     int(floor(selector)),
     uEnvironmentImportanceEntryCount - 1
   );
-  vec4 candidate = readEnvironmentImportanceEntry(candidateIndex);
+  vec4 candidate = readPenvmapImportanceTexel(2 * candidateIndex);
   int selectedIndex = fract(selector) < candidate.r
     ? candidateIndex
     : clamp(
@@ -204,57 +249,21 @@ bool sampleEnvironmentImportance(
         0,
         uEnvironmentImportanceEntryCount - 1
       );
-  float probabilityMass = max(readEnvironmentImportanceEntry(selectedIndex).b, 0.0);
   vec2 sampleValue = nextPathTracingRandom2(randomState);
   int gridWidth = max(uEnvironmentImportanceGridSize.x, 1);
   int gridHeight = max(uEnvironmentImportanceGridSize.y, 1);
 
-  if (uEnvironmentImportanceProjection == ENVIRONMENT_IMPORTANCE_PROJECTION_PENVMAP) {
-    int row = selectedIndex / gridWidth;
-    int column = selectedIndex - row * gridWidth;
-    vec4 corners = readPenvmapImportanceCorners(selectedIndex);
-    float y = sampleLinearDensity(sampleValue.y, corners.x + corners.y, corners.z + corners.w);
-    float x = sampleLinearDensity(sampleValue.x, mix(corners.x, corners.z, y), mix(corners.y, corners.w, y));
-    vec2 uv = vec2((float(column) + x + 0.5) / float(gridWidth),
-                   (float(row) + y) / float(gridHeight));
-    vec3 localDirection = penvmapUvToDirection(uv);
-    direction = penvmapToViewer(localDirection);
-    pdf = bilinearImportanceDensity(corners, vec2(x, y)) /
-      (2.0 * PI * PI * max(length(localDirection.xz), 1.0e-7));
-  } else if (uEnvironmentImportanceProjection == ENVIRONMENT_IMPORTANCE_PROJECTION_CUBEMAP) {
-    int entriesPerFace = gridWidth * gridHeight;
-    int faceIndex = selectedIndex / entriesPerFace;
-    int faceCell = selectedIndex - faceIndex * entriesPerFace;
-    int row = faceCell / gridWidth;
-    int column = faceCell - row * gridWidth;
-    vec2 localStep = vec2(2.0 / float(gridWidth), 2.0 / float(gridHeight));
-    vec2 local = vec2(-1.0) + (vec2(column, row) + sampleValue) * localStep;
-    direction = cubemapImportanceDirection(faceIndex, local);
-    float lengthCubed = pow(1.0 + dot(local, local), 1.5);
-    pdf = probabilityMass * lengthCubed / (localStep.x * localStep.y);
-  } else {
-    int row = selectedIndex / gridWidth;
-    int column = selectedIndex - row * gridWidth;
-    float longitude = (
-      (float(column) + sampleValue.x) / float(gridWidth) - 0.5
-    ) * 2.0 * PI;
-    float latitudeLower = (float(row) / float(gridHeight) - 0.5) * PI;
-    float latitudeUpper = (float(row + 1) / float(gridHeight) - 0.5) * PI;
-    float sinLatitude = mix(
-      sin(latitudeLower),
-      sin(latitudeUpper),
-      sampleValue.y
-    );
-    float cosLatitude = sqrt(max(0.0, 1.0 - sinLatitude * sinLatitude));
-    direction = vec3(
-      sin(longitude) * cosLatitude,
-      sinLatitude,
-      cos(longitude) * cosLatitude
-    );
-    float solidAngle = (2.0 * PI / float(gridWidth)) *
-      (sin(latitudeUpper) - sin(latitudeLower));
-    pdf = probabilityMass / max(solidAngle, 1.0e-10);
-  }
+  int row = selectedIndex / gridWidth;
+  int column = selectedIndex - row * gridWidth;
+  vec4 corners = readPenvmapImportanceTexel(2 * selectedIndex + 1);
+  float y = sampleLinearDensity(sampleValue.y, corners.x + corners.y, corners.z + corners.w);
+  float x = sampleLinearDensity(sampleValue.x, mix(corners.x, corners.z, y), mix(corners.y, corners.w, y));
+  vec2 uv = vec2((float(column) + x + 0.5) / float(gridWidth),
+                 (float(row) + y) / float(gridHeight));
+  vec3 localDirection = penvmapUvToDirection(uv);
+  direction = penvmapToViewer(localDirection);
+  pdf = bilinearImportanceDensity(corners, vec2(x, y)) /
+    (2.0 * PI * PI * max(length(localDirection.xz), 1.0e-7));
   return pdf > 0.0 && isFiniteValue(pdf);
 }
 
@@ -392,11 +401,103 @@ float evaluatePathTracingRoughPlasticPdf(
     (1.0 - specularProbability) * diffusePdf;
 }
 
+// A deterministic proposal at the receiver. Its construction must not
+// depend on the random environment sample used by NEE at this vertex.
+struct SphereProposal {
+  vec3 axis;
+  vec3 tangent;
+  vec2 width;
+  float probability;
+};
+
+const SphereProposal NO_SPHERE_PROPOSAL = SphereProposal(
+  vec3(0.0), vec3(0.0), vec2(1.0), 0.0);
+
+vec4 sphereReflectionGuide() {
+  if (uEnvironmentPolarized || !(uEnvironmentSphereRoughSilver || uEnvironmentSphereSmoothSilver) ||
+      uEnvironmentImportanceEntryCount <= 1 || uEnvironmentImportanceGridSize.x <= 8) return vec4(0.0);
+  vec4 guide = rgbImportanceNode(ivec2(1, 0), uEnvironmentImportanceEntryCount - 1);
+  if (usesCubemapCrossProjection() && guide.w > 0.0) {
+    guide.xyz = cubemapImportanceDirection(int(guide.z), guide.xy);
+  }
+  return guide;
+}
+
+SphereProposal sphereReflectionProposal(vec3 origin, vec3 normal, vec4 guide) {
+  if (!(guide.w > 0.0)) return NO_SPHERE_PROPOSAL;
+  vec3 offset = origin - ENVIRONMENT_SPHERE_CENTER;
+  float invDistance = inversesqrt(max(dot(offset, offset), 1.0e-12));
+  float k = ENVIRONMENT_SPHERE_RADIUS * invDistance;
+  if (k >= 1.0) return NO_SPHERE_PROPOSAL;
+  vec3 u = offset * invDistance;
+  float a = clamp(dot(u, guide.xyz), -1.0, 1.0);
+  float w = 1.0 - k * k;
+  float horizon = sqrt(w);
+  if (a <= -horizon) return NO_SPHERE_PROPOSAL; // Light behind the silhouette.
+
+  // At the mirror point mu is the incident cosine. By the reflection
+  // law a = k*mu + l*(2*mu^2-1), where l is the receiver-to-hit distance
+  // divided by the center distance. Solve for mu without inverse trig.
+  // Interpolate between the two exact endpoints (grazing and normal
+  // incidence), then use three Newton steps with one division each.
+  float mu = (a + horizon) / (1.0 + horizon);
+  for (int i = 0; i < 3; ++i) {
+    float g = sqrt(w + k * k * mu * mu);
+    float l = g - k * mu;
+    float h = 2.0 * mu * mu - 1.0;
+    float residual = k * mu + l * h - a;
+    mu = clamp(mu - g * residual / (k * g + l * (4.0 * mu * g - k * h)), 0.0, 1.0);
+  }
+  vec3 axis = normalize(k * guide.xyz - 2.0 * mu * u);
+  if (dot(normal, axis) <= 0.0) return NO_SPHERE_PROPOSAL;
+  vec3 side = cross(axis, guide.xyz);
+  vec3 tangent = dot(side, side) > 1.0e-10
+    ? normalize(cross(side, axis)) : mitsubaStokesBasis(axis);
+
+  // Linearize the change of the half-vector relative to the sphere
+  // normal, in and perpendicular to the plane of incidence. Include the
+  // light's angular radius. Approximation here only changes efficiency:
+  // both strategies evaluate the actual, normalized directional PDF.
+  float distanceInRadii = w / (k * (sqrt(w + k * k * mu * mu) + k * mu));
+  float roughness = uEnvironmentSphereRoughSilver ? uEnvironmentSphereAlpha : 0.0;
+  vec2 spread = 2.0 * roughness * vec2(mu, mu) + guide.w * vec2(mu, 1.0);
+  vec2 width = spread / (2.0 * distanceInRadii * vec2(1.0, mu) + vec2(mu, 1.0));
+  // A small fixed share keeps the BSDF strategy well represented even
+  // for occluded highlights. Never truncate the actual reflection lobe.
+  return SphereProposal(axis, tangent, max(width, vec2(1.0e-4)), 0.05);
+}
+
+// Project a two-dimensional elliptical GGX slope onto the unit sphere.
+// Directions that miss the sphere still trace the real scene, without retry.
+vec3 sampleSphereProposal(SphereProposal proposal, vec2 randomValue) {
+  float r = sqrt(randomValue.x / max(1.0 - randomValue.x, 1.0e-8));
+  float phi = 2.0 * PI * randomValue.y;
+  vec2 slope = proposal.width * r * vec2(cos(phi), sin(phi));
+  return normalize(proposal.axis + slope.x * proposal.tangent +
+                   slope.y * cross(proposal.axis, proposal.tangent));
+}
+
+float sphereProposalPdf(SphereProposal proposal, vec3 direction) {
+  float z = dot(direction, proposal.axis);
+  if (z <= 0.0) return 0.0;
+  vec2 xy = vec2(dot(direction, proposal.tangent),
+                 dot(direction, cross(proposal.axis, proposal.tangent))) / proposal.width;
+  // The projection Jacobian is 1/z^3. Cancel powers of z analytically.
+  float d = z * z + dot(xy, xy);
+  return z / (PI * proposal.width.x * proposal.width.y * d * d);
+}
+
+float continuationPdf(SphereProposal proposal, vec3 direction, float bsdfPdf) {
+  if (proposal.probability == 0.0) return bsdfPdf;
+  return mix(bsdfPdf, sphereProposalPdf(proposal, direction), proposal.probability);
+}
+
 bool samplePathTracingRoughPlastic(
   vec3 normal,
   vec3 viewDirection,
   vec3 diffuseReflectance,
   float materialAlpha,
+  SphereProposal proposal,
   inout uint randomState,
   out vec3 lightDirection,
   out vec3 pathWeight,
@@ -424,13 +525,18 @@ bool samplePathTracingRoughPlastic(
     alpha,
     diffuseReflectance
   );
-  if (nextPathTracingRandom(randomState) < specularProbability) {
+  // Single-sample balance MIS. Reuse the existing lobe selector and two
+  // direction variates, with one continuation ray for all three lobes.
+  float selector = nextPathTracingRandom(randomState);
+  if (selector < specularProbability * (1.0 - proposal.probability)) {
     vec3 microfacetNormal = sampleMitsubaVisibleMicrofacet(
       normal, viewDirection, alpha, nextPathTracingRandom2(randomState));
     if (dot(viewDirection, microfacetNormal) <= 0.0) {
       return false;
     }
     lightDirection = reflect(-viewDirection, microfacetNormal);
+  } else if (proposal.probability > 0.0 && selector >= 1.0 - proposal.probability) {
+    lightDirection = sampleSphereProposal(proposal, nextPathTracingRandom2(randomState));
   } else {
     lightDirection = roughPlasticLocalToWorld(
       sampleCosineHemisphere(nextPathTracingRandom2(randomState)),
@@ -453,6 +559,7 @@ bool samplePathTracingRoughPlastic(
     alpha,
     diffuseReflectance
   );
+  sampledPdf = continuationPdf(proposal, lightDirection, sampledPdf);
   if (!(sampledPdf > 0.0) || !isFiniteValue(sampledPdf)) {
     return false;
   }
@@ -646,6 +753,7 @@ RgbMueller evaluatePolarizedSurfaceBsdf(
 
 bool samplePolarizedSurfaceBsdf(
   vec3 normal, vec3 viewDirection, vec3 albedo, float materialAlpha, int surfaceType,
+  SphereProposal proposal,
   inout uint randomState, out vec3 lightDirection, out RgbMueller weight,
   out float samplingPdf, out bool delta
 ) {
@@ -660,7 +768,7 @@ bool samplePolarizedSurfaceBsdf(
     }
     vec3 scalarWeight = vec3(0.0);
     bool valid = samplePathTracingRoughPlastic(normal, viewDirection, albedo,
-      materialAlpha, randomState, lightDirection, scalarWeight, samplingPdf);
+      materialAlpha, proposal, randomState, lightDirection, scalarWeight, samplingPdf);
     weight = depolarizingMueller(scalarWeight);
     return valid;
   }
@@ -700,6 +808,7 @@ PolarizedStokes tracePolarizedEnvironmentPath(
   vec3 rayOrigin = initialRayOrigin, rayDirection = initialRayDirection;
   float previousBsdfPdf = 0.0;
   bool previousDelta = true;
+  vec4 guide = sphereReflectionGuide();
 
   // uPathTracingMaxBounces counts surface scattering events. Evaluate an
   // escaping emitter ray after the final event too, to pair both MIS proposals.
@@ -719,6 +828,11 @@ PolarizedStokes tracePolarizedEnvironmentPath(
     vec3 viewDirection = -rayDirection;
     if (dot(normal, viewDirection) <= 0.0) break;
     bool delta = surfaceType == ENVIRONMENT_SURFACE_SMOOTH_SILVER && !uEnvironmentSphereRoughSilver;
+    SphereProposal proposal = NO_SPHERE_PROPOSAL;
+    if (guide.w > 0.0 && surfaceType != ENVIRONMENT_SURFACE_SMOOTH_SILVER &&
+        bounce + 1 < uPathTracingMaxBounces) {
+      proposal = sphereReflectionProposal(position + normal * ENVIRONMENT_RAY_EPSILON, normal, guide);
+    }
 
     // path.cpp: throughput * (world BSDF * world emitter Stokes), in this order.
     if (!delta) {
@@ -730,6 +844,8 @@ PolarizedStokes tracePolarizedEnvironmentPath(
         float bsdfPdf;
         RgbMueller bsdf = evaluatePolarizedSurfaceBsdf(normal, viewDirection,
           lightDirection, albedo, materialAlpha, surfaceType, bsdfPdf);
+        // Match the mixture density used for throughput and escaping rays.
+        bsdfPdf = continuationPdf(proposal, lightDirection, bsdfPdf);
         float scale = dot(normal, lightDirection) *
           pathTracingPowerHeuristic(environmentPdf, bsdfPdf) / environmentPdf;
         PolarizedStokes contribution = applyMueller(throughput,
@@ -743,7 +859,7 @@ PolarizedStokes tracePolarizedEnvironmentPath(
     float nextPdf;
     bool nextDelta;
     if (!samplePolarizedSurfaceBsdf(normal, viewDirection, albedo, materialAlpha,
-        surfaceType, randomState, nextDirection, bounceWeight, nextPdf, nextDelta)) break;
+        surfaceType, proposal, randomState, nextDirection, bounceWeight, nextPdf, nextDelta)) break;
     throughput = multiplyMueller(throughput, bounceWeight);
     float throughputMaximum = maxColorComponent(unpolarizedMueller(throughput));
     if (!finiteMueller(throughput) || !(throughputMaximum > 0.0)) break;

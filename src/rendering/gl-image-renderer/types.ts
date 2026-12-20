@@ -54,7 +54,7 @@ export interface PanoramaUniforms extends CommonUniforms {
   pathTracingOutputComponent: WebGLUniformLocation | null;
   pathTracingOutputColorChannel: WebGLUniformLocation | null;
   environmentRadianceTexture: WebGLUniformLocation | null;
-  sourceTextureMipmapsAvailable: WebGLUniformLocation | null;
+  environmentLinearFiltering: WebGLUniformLocation | null;
   pathTracingMaxBounces: WebGLUniformLocation | null;
   panoramaYawDeg: WebGLUniformLocation | null;
   panoramaPitchDeg: WebGLUniformLocation | null;
@@ -67,7 +67,6 @@ export interface PanoramaUniforms extends CommonUniforms {
   environmentImportanceTextureSize: WebGLUniformLocation | null;
   environmentImportanceGridSize: WebGLUniformLocation | null;
   environmentImportanceEntryCount: WebGLUniformLocation | null;
-  environmentImportanceProjection: WebGLUniformLocation | null;
   environmentSphereSmoothSilver: WebGLUniformLocation | null;
   environmentSphereDiffuseReflectance: WebGLUniformLocation | null;
   environmentSphereAlpha: WebGLUniformLocation | null;
@@ -200,11 +199,6 @@ export interface GlImageRendererState {
   activeSourceRevisionKey: string;
   activePolarizedEnvironment: PolarizedEnvironmentSource | null;
   activeSourceTextures: WebGLTexture[];
-  environmentImportanceTexture: WebGLTexture;
-  environmentImportanceTextureSize: { width: number; height: number };
-  environmentImportanceGridSize: { width: number; height: number };
-  environmentImportanceEntryCount: number;
-  environmentImportanceProjection: number;
   depthProgram: ProgramBundle<DepthUniforms> | null;
   layerTexturesBySession: Map<string, Map<number, LayerSourceTextures>>;
   exportSourceSurface: ExportSurface | null;

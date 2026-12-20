@@ -91,7 +91,10 @@ vec3 penvmapToViewer(vec3 direction) { return direction * vec3(-1.0, -1.0, 1.0);
 vec3 viewerToPenvmap(vec3 direction) { return penvmapToViewer(direction); }
 
 vec2 penvmapDirectionToUv(vec3 localDirection) {
-  return vec2(fract(atan(localDirection.x, -localDirection.z) / (2.0 * PI)),
+  // atan(0, 0) is undefined on the polar axis. Match the RGB meridian.
+  float longitude = dot(localDirection.xz, localDirection.xz) > 0.0
+    ? fract(atan(localDirection.x, -localDirection.z) / (2.0 * PI)) : 0.5;
+  return vec2(longitude,
               acos(clamp(localDirection.y, -1.0, 1.0)) / PI);
 }
 
@@ -117,7 +120,7 @@ vec3 samplePenvmapComponent(sampler2D image, vec2 uv) {
 
 PolarizedStokes samplePolarizedEnvironment(vec3 direction) {
   if (!uEnvironmentPolarized) {
-    return PolarizedStokes(max(sampleEnvironmentRadiance(direction, 0.0), vec3(0.0)),
+    return PolarizedStokes(max(sampleEnvironmentRadiance(direction), vec3(0.0)),
                            vec3(0.0), vec3(0.0), vec3(0.0));
   }
   vec3 localDirection = viewerToPenvmap(normalize(direction));
