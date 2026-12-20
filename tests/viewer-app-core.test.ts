@@ -9,7 +9,7 @@ import { applyEmbedViewerStateSnapshot, createEmbedViewerStateSnapshot, decodeEm
 import { ViewerAppCore } from '../src/app/viewer-app-core';
 import { DEFAULT_PANORAMA_HFOV_DEG } from '../src/interaction/panorama-geometry';
 import { createInteractionState } from '../src/view-state';
-import { collectViewerPaneLeaves } from '../src/viewer-pane-layout';
+import { collectViewerPaneLeaves, createSinglePaneLayout } from '../src/viewer-pane-layout';
 import { buildViewerStateForLayer, createInitialState } from '../src/viewer-store';
 import {
   createChannelMonoSelection,
@@ -491,10 +491,7 @@ describe('viewer app core', () => {
     }).toEqual(initialView);
 
     core.dispatch({ type: 'viewerPaneReset' });
-    expect(core.getState().viewerPaneLayout).toEqual({
-      root: { type: 'leaf', sessionId: null },
-      activePanePath: []
-    });
+    expect(core.getState().viewerPaneLayout).toEqual(createSinglePaneLayout());
   });
 
   it('toggles auto exposure and applies resolved exposure only while enabled in None mode', () => {
@@ -900,16 +897,16 @@ describe('viewer app core', () => {
 
     expect(core.getState().activeSessionId).toBe(second.id);
     expect(collectViewerPaneLeaves(core.getState().viewerPaneLayout)).toEqual([
-      { path: [0], sessionId: first.id, active: false },
-      { path: [1], sessionId: second.id, active: true }
+      { id: 'A', path: [0], sessionId: first.id, active: false },
+      { id: 'B', clonedFrom: 'A', path: [1], sessionId: second.id, active: true }
     ]);
 
     core.dispatch({ type: 'viewerPaneActivated', path: [0] });
 
     expect(core.getState().activeSessionId).toBe(first.id);
     expect(collectViewerPaneLeaves(core.getState().viewerPaneLayout)).toEqual([
-      { path: [0], sessionId: first.id, active: true },
-      { path: [1], sessionId: second.id, active: false }
+      { id: 'A', path: [0], sessionId: first.id, active: true },
+      { id: 'B', clonedFrom: 'A', path: [1], sessionId: second.id, active: false }
     ]);
   });
 
@@ -925,8 +922,8 @@ describe('viewer app core', () => {
 
     expect(core.getState().activeSessionId).toBe(second.id);
     expect(collectViewerPaneLeaves(core.getState().viewerPaneLayout)).toEqual([
-      { path: [0], sessionId: second.id, active: true },
-      { path: [1], sessionId: first.id, active: false }
+      { id: 'A', path: [0], sessionId: second.id, active: true },
+      { id: 'B', clonedFrom: 'A', path: [1], sessionId: first.id, active: false }
     ]);
   });
 
@@ -942,8 +939,8 @@ describe('viewer app core', () => {
 
     expect(core.getState().activeSessionId).toBe(first.id);
     expect(collectViewerPaneLeaves(core.getState().viewerPaneLayout)).toEqual([
-      { path: [0], sessionId: second.id, active: false },
-      { path: [1], sessionId: first.id, active: true }
+      { id: 'A', path: [0], sessionId: second.id, active: false },
+      { id: 'B', clonedFrom: 'A', path: [1], sessionId: first.id, active: true }
     ]);
   });
 
@@ -959,8 +956,8 @@ describe('viewer app core', () => {
 
     expect(core.getState().activeSessionId).toBe(first.id);
     expect(collectViewerPaneLeaves(core.getState().viewerPaneLayout)).toEqual([
-      { path: [0], sessionId: first.id, active: false },
-      { path: [1], sessionId: first.id, active: true }
+      { id: 'A', path: [0], sessionId: first.id, active: false },
+      { id: 'B', clonedFrom: 'A', path: [1], sessionId: first.id, active: true }
     ]);
   });
 

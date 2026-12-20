@@ -1,10 +1,8 @@
 import { buildSessionDisplayName, cloneViewerSessionState, collectSessionDisplayNames } from '../../session-state';
 import { createInteractionState } from '../../view-state';
-import { buildViewerStateForLayer } from '../../viewer-store';
 import {
   assignActiveViewerPaneSession,
   assignViewerPaneSession,
-  getActiveViewerPaneSessionId,
   pruneViewerPaneSessions,
   resetViewerPaneLayout,
   sameViewerPaneLayout
@@ -210,36 +208,6 @@ export function sessionReducer(
         sessionState: nextSessionState,
         interactionState: createInteractionState(nextSessionState),
         viewerPaneLayout
-      };
-    }
-    case 'viewerPaneActivated': {
-      const sessionId = getActiveViewerPaneSessionId(state.viewerPaneLayout);
-      if (!sessionId || sessionId === state.activeSessionId) {
-        return state;
-      }
-
-      const nextSession = state.sessions.find((session) => session.id === sessionId);
-      if (!nextSession) {
-        return state;
-      }
-
-      const nextSessionState = buildViewerStateForLayer(
-        cloneViewerSessionState(nextSession.state),
-        nextSession.decoded,
-        nextSession.state.activeLayer,
-        {
-          stokesParameterVisibility: state.stokesParameterVisibility,
-          spectralRgbGroupingEnabled: state.spectralRgbGroupingEnabled,
-          channelRecognitionSettings: state.channelRecognitionSettings,
-          channelRecognitionNameRules: state.channelRecognitionNameRules
-        }
-      );
-      return {
-        ...state,
-        sessions: updateActiveSessionStoredState(state.sessions, state.activeSessionId, state.sessionState),
-        activeSessionId: nextSession.id,
-        sessionState: nextSessionState,
-        interactionState: createInteractionState(nextSessionState)
       };
     }
     case 'viewerPaneSessionAssigned': {

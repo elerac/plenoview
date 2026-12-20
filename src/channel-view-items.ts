@@ -313,7 +313,7 @@ function withStackPresentation<T extends ChannelViewItem>(
   };
 }
 
-function formatChannelViewLabel(label: string): string {
+export function formatChannelViewLabel(label: string): string {
   if (label === 'R,G,B,A') {
     return 'RGBA';
   }

@@ -15,6 +15,7 @@ import { DEFAULT_VIEWER_BACKGROUND_ID } from '../viewer-background-settings';
 import { createInteractionState } from '../view-state';
 import { createSinglePaneLayout } from '../viewer-pane-layout';
 import { createInitialState } from '../viewer-store';
+import { reconcilePaneViews } from './viewer-pane-state';
 import { analysisReducer } from './reducers/analysis-reducer';
 import { displayReducer } from './reducers/display-reducer';
 import { resourceReducer } from './reducers/resource-reducer';
@@ -75,14 +76,17 @@ export function createInitialViewerAppState(): ViewerAppState {
     autoExposurePercentile: AUTO_EXPOSURE_PERCENTILE,
     exposureRange: { ...DEFAULT_EXPOSURE_RANGE },
     rulersVisible: false,
+    paneViews: {},
+    paneStokesRestores: {},
     viewerPaneLayout: createSinglePaneLayout()
   };
 }
 
 export function reduceViewerAppState(state: ViewerAppState, intent: ViewerIntent): ViewerAppState {
   const context: ViewerReducerContext = { initialState: state };
-  return DOMAIN_REDUCERS.reduce(
+  const reduced = DOMAIN_REDUCERS.reduce(
     (nextState, reducer) => reducer(nextState, intent, context),
     state
   );
+  return reconcilePaneViews(state, reduced, intent);
 }

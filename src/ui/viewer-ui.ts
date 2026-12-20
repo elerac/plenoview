@@ -1086,7 +1086,7 @@ export class ViewerUi implements Disposable {
     }
 
     this.viewerPaneLayout = {
-      root: nextLayout.root,
+      ...nextLayout,
       activePanePath: [...nextLayout.activePanePath]
     };
     if (!this.isSingleViewerPane()) {

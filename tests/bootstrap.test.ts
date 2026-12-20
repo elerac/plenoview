@@ -41,7 +41,10 @@ const mocks = vi.hoisted(() => {
     rulersVisible: false,
     viewerBackground: 'checker',
     viewerPaneLayout: {
-      root: { type: 'leaf', sessionId: null },
+      root: { type: 'leaf', id: 'A', sessionId: null },
+      sync: { view: true, cursor: true, roi: true, mode: 'pixel' },
+      maximized: false,
+      nextId: 1,
       activePanePath: []
     },
     sessionState: {

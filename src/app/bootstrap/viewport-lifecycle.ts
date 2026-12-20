@@ -15,8 +15,12 @@ import {
 } from '../../interaction/image-geometry';
 import { resolveDisplayImageSize } from '../../display-size';
 import { ViewerInteraction } from '../../interaction/viewer-interaction';
+import { computeViewerPaneRects, isSingleViewerPaneLayout } from '../../viewer-pane-layout';
 import { mergeRenderState } from '../../view-state';
 import { resolveRulerFitInsets } from '../../ruler-layout';
+import { createViewerRenderSnapshotSelector } from '../viewer-app-render';
+import { renderPaneSources } from '../viewer-app-render-effects';
+import type { RenderCacheService } from '../../services/render-cache-service';
 import { selectActiveSession } from '../viewer-app-selectors';
 import { ViewerAppCore } from '../viewer-app-core';
 import type { ViewerInteractionCoordinator } from '../../interaction-coordinator';
@@ -35,6 +39,7 @@ interface InitializeViewportLifecycleArgs {
   core: ViewerAppCore;
   ui: ViewerRuntimeUi;
   renderer: WebGlExrRenderer;
+  renderCache: RenderCacheService;
   interactionCoordinator: ViewerInteractionCoordinator;
   onRenderCurrentView?: () => void;
   isDisposed: () => boolean;
@@ -50,7 +55,7 @@ export function createViewerInteraction({
   return new ViewerInteraction(ui.viewerContainer, {
     getState: () => {
       const state = core.getState();
-      return mergeRenderState(state.sessionState, state.interactionState, {
+      return mergeRenderState(state.sessionState, interactionCoordinator.getState(), {
         viewerBackground: state.viewerBackground,
         maskInvalidStokesVectors: state.maskInvalidStokesVectors,
         spectralRgbGroupingEnabled: state.spectralRgbGroupingEnabled,
@@ -181,16 +186,21 @@ export function initializeViewportLifecycle({
   core,
   ui,
   renderer,
+  renderCache,
   interactionCoordinator,
   onRenderCurrentView,
   isDisposed
 }: InitializeViewportLifecycleArgs): { disconnect(): void } {
-  let activePaneClientRect: ViewportClientRect | null = null;
+  let previousViewport: ViewportClientRect | null = null;
   let renderedPixelRatio = readDevicePixelRatio();
 
   const renderCurrentView = (): void => {
-    if (selectActiveSession(core.getState())) {
-      const state = core.getState();
+    const state = core.getState();
+    if (!isSingleViewerPaneLayout(state.viewerPaneLayout) && state.activeSessionId) {
+      // A resize clears all GL surfaces, including panes with their own source.
+      const snapshot = createViewerRenderSnapshotSelector()(state);
+      renderPaneSources(renderer, renderCache, ui.getViewerPaneRenderInfos(), snapshot.paneRenderSources);
+    } else if (selectActiveSession(state)) {
       renderer.render(mergeRenderState(state.sessionState, interactionCoordinator.getState(), {
         viewerBackground: state.viewerBackground,
         maskInvalidStokesVectors: state.maskInvalidStokesVectors,
@@ -211,14 +221,21 @@ export function initializeViewportLifecycle({
     }
 
     const rect = readViewportClientRect(ui.viewerContainer);
-    const previousActivePaneClientRect = activePaneClientRect;
     const interactionState = interactionCoordinator.getState();
     const state = core.getState();
     const activeSession = selectActiveSession(state);
     const fitInsets = resolveRulerFitInsets(state.rulersVisible);
     ui.setViewerViewportRect(rect);
-    activePaneClientRect = resolveActivePaneClientRect(ui, rect);
-    if (previousActivePaneClientRect && state.sessionState.viewerMode === 'image') {
+    const activePaneClientRect = resolveActivePaneClientRect(ui, rect);
+    if (previousViewport && state.sessionState.viewerMode === 'image') {
+      // The layout may have changed since the last ResizeObserver delivery.
+      const oldPane = computeViewerPaneRects(state.viewerPaneLayout, previousViewport).find(pane => pane.active)!;
+      const previousActivePaneClientRect = {
+        left: previousViewport.left + oldPane.rect.x,
+        top: previousViewport.top + oldPane.rect.y,
+        width: oldPane.rect.width,
+        height: oldPane.rect.height
+      };
       const displaySize = activeSession
         ? resolveDisplayImageSize(
             activeSession.decoded.width,
@@ -239,11 +256,14 @@ export function initializeViewportLifecycle({
             displaySize.height,
             fitInsets
           )
-        : preserveImagePanOnViewportChange(interactionState.view, previousActivePaneClientRect, activePaneClientRect);
+        : !isSingleViewerPaneLayout(state.viewerPaneLayout)
+          ? {}
+          : preserveImagePanOnViewportChange(interactionState.view, previousActivePaneClientRect, activePaneClientRect);
       if (hasImageViewPatchChanged(interactionState.view, nextViewPatch)) {
         interactionCoordinator.enqueueViewPatch(nextViewPatch);
       }
     }
+    previousViewport = rect;
     renderer.resize(rect.width, rect.height, rect.left, rect.top);
     renderer.setViewerPanes(ui.getViewerPaneRenderInfos());
     renderCurrentView();
@@ -262,7 +282,7 @@ export function initializeViewportLifecycle({
 
   const rect = readViewportClientRect(ui.viewerContainer);
   ui.setViewerViewportRect(rect);
-  activePaneClientRect = resolveActivePaneClientRect(ui, rect);
+  previousViewport = rect;
   renderer.resize(rect.width, rect.height, rect.left, rect.top);
   renderer.setViewerPanes(ui.getViewerPaneRenderInfos());
   renderCurrentView();

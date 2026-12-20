@@ -20,6 +20,7 @@ import { sameDisplaySelection } from '../../display-model';
 import { resolveDisplaySelectionForLayer } from '../../display-selection';
 import {
   activateViewerPane,
+  applyViewerPaneAction,
   resetViewerPaneLayout,
   splitActiveViewerPane,
   sameViewerPaneLayout
@@ -121,6 +122,10 @@ export function uiPreferencesReducer(
         ...state,
         invalidValueWarningEnabled: intent.enabled
       };
+    case 'viewerPaneAction': {
+      const viewerPaneLayout = applyViewerPaneAction(state.viewerPaneLayout, intent.action);
+      return viewerPaneLayout === state.viewerPaneLayout ? state : { ...state, viewerPaneLayout };
+    }
     case 'viewerPaneReset': {
       const viewerPaneLayout = resetViewerPaneLayout(state.activeSessionId);
       return sameViewerPaneLayout(state.viewerPaneLayout, viewerPaneLayout) ? state : {

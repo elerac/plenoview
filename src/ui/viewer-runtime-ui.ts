@@ -32,6 +32,7 @@ import type {
 import type { ChannelRecognitionSettings } from '../channel-recognition-settings';
 import type { ChannelRecognitionNameRules } from '../channel-recognition-name-rules';
 import type {
+  ViewerPaneLabels,
   ViewerPaneLayoutState,
   ViewerPaneRenderInfo
 } from '../viewer-pane-layout';
@@ -73,6 +74,7 @@ export interface ViewerRuntimeUi extends Disposable {
   setDisplayCacheUsage(snapshot: MemoryUsageSnapshot, budgetBytes: number): void;
 
   setViewerViewportRect(rect: ViewportClientRect): void;
+  setViewerPaneLabels?(labels: ViewerPaneLabels): void;
   setViewerPaneLayout(layout: ViewerPaneLayoutState): void;
   getViewerPaneRenderInfos(): ViewerPaneRenderInfo[];
   getActiveViewerPane(): ViewerPaneRenderInfo;

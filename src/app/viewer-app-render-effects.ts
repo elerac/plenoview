@@ -202,7 +202,7 @@ export function applyRenderEffects(
   deferredAutoExposureDispatch?.();
 }
 
-function renderPaneSources(
+export function renderPaneSources(
   renderer: WebGlExrRenderer,
   renderCache: RenderCacheService,
   panes: ViewerPaneRenderInfo[],

@@ -48,6 +48,7 @@ import {
 } from '../channel-recognition-settings';
 import type { ChannelRecognitionNameRules } from '../channel-recognition-name-rules';
 import type { DisplayLuminanceRange, OpenedImageSession, ViewerRenderState } from '../types';
+import { paneCoordinates } from './pane-coordinates';
 import { buildProbeReadoutModel } from './probe-presentation';
 import { buildRoiReadoutModel } from './roi-presentation';
 import { buildSpectralPlotReadoutModel } from './spectral-presentation';
@@ -261,7 +262,9 @@ function selectPaneRenderSources(
   const sessionsById = new Map(state.sessions.map((session) => [session.id, session]));
   const sources: ViewerPaneRenderSource[] = [];
 
+  const { sync, maximized } = state.viewerPaneLayout;
   for (const pane of collectViewerPaneLeaves(state.viewerPaneLayout)) {
+    if (maximized && !pane.active) continue;
     const session = pane.active
       ? activeSession ?? (pane.sessionId ? sessionsById.get(pane.sessionId) ?? null : null)
       : pane.sessionId
@@ -271,11 +274,10 @@ function selectPaneRenderSources(
       continue;
     }
 
-    const usesLiveState = session.id === state.activeSessionId;
-    const renderState = usesLiveState
+    const renderState = pane.active
       ? activeRenderState
       : createStoredPaneRenderState(
-          session.state,
+          state.paneViews[pane.id] ?? session.state,
           state.maskInvalidStokesVectors,
           state.spectralRgbGroupingEnabled,
           state.channelRecognitionSettings,
@@ -283,6 +285,16 @@ function selectPaneRenderSources(
           state.invalidValueWarningEnabled,
           state.viewerBackground
         );
+    if (!pane.active && activeSession && activeRenderState.viewerMode === 'image' && renderState.viewerMode === 'image') {
+      const coords = paneCoordinates(activeSession.decoded, activeRenderState, session.decoded, renderState, sync.mode);
+      if (sync.cursor) renderState.hoveredPixel = coords.pixel(activeRenderState.hoveredPixel);
+      if (sync.roi) renderState.draftRoi = coords.roi(activeRenderState.draftRoi);
+      // A pan or zoom is published one frame before its durable commit.
+      if (sync.view && (activeRenderState.zoom !== state.sessionState.zoom ||
+        activeRenderState.panX !== state.sessionState.panX || activeRenderState.panY !== state.sessionState.panY)) {
+        Object.assign(renderState, coords.view(activeRenderState));
+      }
+    }
     const layer = session.decoded.layers[renderState.activeLayer] ?? null;
     if (!layer) {
       continue;

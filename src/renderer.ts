@@ -37,9 +37,9 @@ export class WebGlExrRenderer implements Disposable {
   private disposed = false;
 
   constructor(
-    glCanvas: HTMLCanvasElement,
-    overlayCanvas: HTMLCanvasElement,
-    probeOverlayCanvas: HTMLCanvasElement,
+    private readonly glCanvas: HTMLCanvasElement,
+    private readonly overlayCanvas: HTMLCanvasElement,
+    private readonly probeOverlayCanvas: HTMLCanvasElement,
     rulerOverlaySvg: SVGSVGElement,
     rulerLabelOverlay: HTMLElement,
     resolveDepthPointBudget: DepthPointBudgetResolver = createAdaptiveDepthPointBudgetResolver()
@@ -385,6 +385,24 @@ export class WebGlExrRenderer implements Disposable {
       this.rulersVisible && !isEnvironmentLightingMode(state),
       pane
     );
+  }
+
+  getComparisonSize(): { viewport: ViewportInfo; width: number; height: number } {
+    return {
+      viewport: this.imageRenderer.getViewport(),
+      width: this.glCanvas.width,
+      height: this.glCanvas.height
+    };
+  }
+
+  drawComparisonFrame(context: CanvasRenderingContext2D): void {
+    if (this.disposed || this.glCanvas.getContext('webgl2')?.isContextLost()) {
+      throw new Error('The viewer is unavailable. Try exporting again.');
+    }
+    const { width, height } = this.imageRenderer.getViewport();
+    context.drawImage(this.glCanvas, 0, 0, width, height);
+    context.drawImage(this.overlayCanvas, 0, 0, width, height);
+    context.drawImage(this.probeOverlayCanvas, 0, 0, width, height);
   }
 
   readExportPixels(args: ReadExportPixelsArgs): ExportImagePixels {

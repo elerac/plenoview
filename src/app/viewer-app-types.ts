@@ -41,6 +41,7 @@ import type {
   StokesParameterVisibilitySettings
 } from '../stokes';
 import type {
+  ViewerPaneAction,
   ViewerPaneLayoutState,
   ViewerPanePath,
   ViewerPaneSplitOrientation
@@ -222,6 +223,8 @@ export interface ViewerAppState {
   exposureRange: ExposureRange;
   rulersVisible: boolean;
   viewerPaneLayout: ViewerPaneLayoutState;
+  paneViews: Record<string, ViewerSessionState>;
+  paneStokesRestores: Record<string, RestorableVisualizationState>;
 }
 
 export type ViewerIntent =
@@ -234,6 +237,7 @@ export type ViewerIntent =
   | { type: 'exposureRangeSet'; range: ExposureRange }
   | { type: 'rulersVisibleSet'; enabled: boolean }
   | { type: 'viewerPaneReset' }
+  | { type: 'viewerPaneAction'; action: ViewerPaneAction }
   | { type: 'viewerPaneActivated'; path: ViewerPanePath }
   | { type: 'viewerPaneSplit'; orientation: ViewerPaneSplitOrientation }
   | { type: 'colormapRegistryResolved'; registry: ColormapRegistry }

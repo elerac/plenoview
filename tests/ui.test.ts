@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createSinglePaneLayout, splitActiveViewerPane } from '../src/viewer-pane-layout';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -3504,17 +3505,7 @@ describe('view menu', () => {
     splitVerticalItem.click();
     expect(onViewerPaneSplit).toHaveBeenCalledWith('vertical');
 
-    ui.setViewerPaneLayout({
-      root: {
-        type: 'split',
-        orientation: 'vertical',
-        children: [
-          { type: 'leaf', sessionId: 'session-1' },
-          { type: 'leaf', sessionId: 'session-1' }
-        ]
-      },
-      activePanePath: [1]
-    });
+    ui.setViewerPaneLayout(splitActiveViewerPane(createSinglePaneLayout('session-1'), 'vertical'));
 
     expect(singlePaneItem.disabled).toBe(false);
     expect(screenshotButton.disabled).toBe(true);
@@ -9966,17 +9957,7 @@ describe('opened files reordering', () => {
       { id: 'session-1', label: 'first.exr' },
       { id: 'session-2', label: 'second.exr' }
     ], 'session-1');
-    ui.setViewerPaneLayout({
-      root: {
-        type: 'split',
-        orientation: 'vertical',
-        children: [
-          { type: 'leaf', sessionId: 'session-1' },
-          { type: 'leaf', sessionId: 'session-1' }
-        ]
-      },
-      activePanePath: [1]
-    });
+    ui.setViewerPaneLayout(splitActiveViewerPane(createSinglePaneLayout('session-1'), 'vertical'));
 
     const rows = mockOpenedFilesListGeometry();
     const secondRow = rows[1] as HTMLDivElement;
@@ -10026,17 +10007,7 @@ describe('opened files reordering', () => {
       clientWidth: { configurable: true, value: 100 },
       clientHeight: { configurable: true, value: 50 }
     });
-    ui.setViewerPaneLayout({
-      root: {
-        type: 'split',
-        orientation: 'vertical',
-        children: [
-          { type: 'leaf', sessionId: 'session-1' },
-          { type: 'leaf', sessionId: 'session-1' }
-        ]
-      },
-      activePanePath: [1]
-    });
+    ui.setViewerPaneLayout(splitActiveViewerPane(createSinglePaneLayout('session-1'), 'vertical'));
 
     expect(ui.getViewerPaneRenderInfos()).toEqual([
       {

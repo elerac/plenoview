@@ -303,6 +303,7 @@ export async function startViewer(
       core,
       ui,
       renderer: services.renderer,
+      renderCache: services.renderCache,
       interactionCoordinator: services.interactionCoordinator,
       onRenderCurrentView: () => services?.pathTracingRenderLoop.wake(),
       isDisposed

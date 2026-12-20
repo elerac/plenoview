@@ -69,7 +69,7 @@ export function resolveExrWindow(
   };
 }
 
-function parseBox2iMetadata(value: string | undefined): Box2i | null {
+export function parseBox2iMetadata(value: string | undefined): Box2i | null {
   if (!value) {
     return null;
   }

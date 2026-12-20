@@ -15,7 +15,6 @@ import type {
 import { clampDepthZoom } from '../depth';
 import {
   samePanePath,
-  type ViewerPanePath,
   type ViewerPaneRenderInfo
 } from '../viewer-pane-layout';
 import { imageToScreen, readElementClientRect, zoomAroundPoint } from './image-geometry';
@@ -113,8 +112,9 @@ export class ViewerInteraction {
   private dragButtonMask = 0;
   private dragMode: DragMode = null;
   private previousPointer: PointerPosition | null = null;
+  private pressPoint: PointerPosition | null = null;
   private lastPointerInElement: PointerPosition | null = null;
-  private lastRequestedActivePanePath: ViewerPanePath | null = null;
+  private activatedPaneOnPress = false;
   private dragPane: ViewerPaneRenderInfo | null = null;
   private pendingDepthDragProbeState: ViewerState | null = null;
   private roiAnchorPixel: ImagePixel | null = null;
@@ -430,26 +430,31 @@ export class ViewerInteraction {
   }
 
   private readonly onWheel = (event: WheelEvent): void => {
+    if (isViewerControlTarget(event.target)) return;
     if (this.getScreenshotSelection().active) {
       event.preventDefault();
       return;
     }
 
-    const imageSize = this.callbacks.getImageSize();
+    let imageSize = this.callbacks.getImageSize();
     if (!imageSize) {
       return;
     }
 
     event.preventDefault();
-
-    const panePoint = this.resolveActivePanePoint(event);
+    const panePoint = this.resolvePanePoint(event, this.dragging);
     if (!panePoint.inside) {
       this.lastPointerInElement = null;
       this.emitHoverPixel(null);
       return;
     }
 
+    if (this.activatePane(panePoint.pane)) {
+      imageSize = this.callbacks.getImageSize();
+      if (!imageSize) return;
+    }
     const point = panePoint.point;
+    this.lastPointerInElement = point;
     const state = this.callbacks.getState();
     const viewport = panePoint.pane.viewport;
 
@@ -478,15 +483,12 @@ export class ViewerInteraction {
   };
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (isViewerContextMenuTarget(event.target)) {
+    if (isViewerControlTarget(event.target)) {
       return;
     }
 
     if (event.pointerType === 'touch' && this.touchPointers.size > 0) {
-      const panePoint = this.resolvePanePoint(event, {
-        activate: false,
-        preferDragPane: this.dragging
-      });
+      const panePoint = this.resolvePanePoint(event, this.dragging);
       this.rememberTouchPointerFromPanePoint(event.pointerId, panePoint);
       this.capturePointer(event.pointerId);
       if (this.dragging) {
@@ -505,7 +507,7 @@ export class ViewerInteraction {
         return;
       }
 
-      const panePoint = this.resolvePanePoint(event, { activate: false });
+      const panePoint = this.resolvePanePoint(event);
       const point = panePoint.point;
       if (event.pointerType === 'touch') {
         this.rememberTouchPointerFromPanePoint(event.pointerId, panePoint);
@@ -541,23 +543,25 @@ export class ViewerInteraction {
       return;
     }
 
-    const imageSize = this.callbacks.getImageSize();
-    if (!imageSize) {
-      return;
-    }
+    if (event.button !== 0 && !isThreeDPanDragStart(event, this.callbacks.getState())) return;
+    let imageSize = this.callbacks.getImageSize();
+    if (!imageSize) return;
 
+    const panePoint = this.resolvePanePoint(event);
+    this.activatedPaneOnPress = this.activatePane(panePoint.pane);
+    if (this.activatedPaneOnPress) {
+      imageSize = this.callbacks.getImageSize();
+      if (!imageSize) return;
+    }
     const state = this.callbacks.getState();
     const depthPanDrag = isThreeDPanDragStart(event, state);
-    if (event.button !== 0 && !depthPanDrag) {
-      return;
-    }
-
-    const panePoint = this.resolvePanePoint(event, { activate: true });
+    if (event.button !== 0 && !depthPanDrag) return;
     const point = panePoint.point;
     if (event.pointerType === 'touch') {
       this.rememberTouchPointerFromPanePoint(event.pointerId, panePoint);
     }
     this.dragPane = panePoint.pane;
+    this.pressPoint = point;
     this.lastPointerInElement = point;
 
     const viewport = panePoint.pane.viewport;
@@ -617,6 +621,10 @@ export class ViewerInteraction {
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
+    if (!this.dragging && isViewerControlTarget(event.target)) {
+      if (this.lastPointerInElement) this.onPointerLeave();
+      return;
+    }
     if (event.pointerType === 'touch') {
       this.updateTouchPointer(event);
       if (this.touchGesture) {
@@ -647,10 +655,7 @@ export class ViewerInteraction {
 
     const screenshotSelection = this.getScreenshotSelection();
     const panePoint = screenshotSelection.active || this.dragging
-      ? this.resolvePanePoint(event, {
-        activate: false,
-        preferDragPane: this.dragging
-      })
+      ? this.resolvePanePoint(event, this.dragging)
       : this.resolveActivePanePoint(event);
     const point = panePoint.point;
     this.lastPointerInElement = panePoint.inside ? point : null;
@@ -705,7 +710,8 @@ export class ViewerInteraction {
       const deltaX = point.x - this.previousPointer.x;
       const deltaY = point.y - this.previousPointer.y;
 
-      if (Math.abs(deltaX) > 1 || Math.abs(deltaY) > 1) {
+      // Measure from the press so slow, one-pixel steps still count as a drag.
+      if (this.pressPoint && (Math.abs(point.x - this.pressPoint.x) > 1 || Math.abs(point.y - this.pressPoint.y) > 1)) {
         this.movedDuringDrag = true;
       }
 
@@ -763,6 +769,7 @@ export class ViewerInteraction {
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
+    if (!this.dragging && isViewerControlTarget(event.target)) return;
     if (event.pointerType === 'touch') {
       this.updateTouchPointer(event);
       if (this.touchGesture) {
@@ -785,10 +792,7 @@ export class ViewerInteraction {
 
     const screenshotSelection = this.getScreenshotSelection();
     if (screenshotSelection.active) {
-      const panePoint = this.resolvePanePoint(event, {
-        activate: false,
-        preferDragPane: this.dragging
-      });
+      const panePoint = this.resolvePanePoint(event, this.dragging);
       const point = panePoint.point;
       this.lastPointerInElement = point;
       if (this.dragging && this.dragMode === 'screenshot') {
@@ -823,10 +827,7 @@ export class ViewerInteraction {
       return;
     }
 
-    const panePoint = this.resolvePanePoint(event, {
-      activate: !this.dragging,
-      preferDragPane: this.dragging
-    });
+    const panePoint = this.resolvePanePoint(event, this.dragging);
     const point = panePoint.point;
     this.lastPointerInElement = point;
 
@@ -864,7 +865,9 @@ export class ViewerInteraction {
         return;
       }
 
-      this.emitToggleLockPixel(this.resolveProbeTarget(point, state, viewport, imageSize));
+      if (!this.activatedPaneOnPress) {
+        this.emitToggleLockPixel(this.resolveProbeTarget(point, state, viewport, imageSize));
+      }
       const startRoi = this.roiAdjustmentDrag.startRoi;
       this.clearDrag(event.pointerId);
       this.setRoiInteractionState(createRoiInteractionState({
@@ -874,9 +877,12 @@ export class ViewerInteraction {
     }
 
     if (this.dragging && !this.movedDuringDrag && this.dragMode !== 'depth-pan') {
-      const state = this.callbacks.getState();
-      const viewport = panePoint.pane.viewport;
-      this.emitToggleLockPixel(this.resolveProbeTarget(point, state, viewport, imageSize));
+      const pixel = this.resolveProbeTarget(point, this.callbacks.getState(), panePoint.pane.viewport, imageSize);
+      if (this.activatedPaneOnPress) {
+        this.emitHoverPixel(pixel);
+      } else {
+        this.emitToggleLockPixel(pixel);
+      }
     }
 
     if (
@@ -960,7 +966,9 @@ export class ViewerInteraction {
     this.dragMode = null;
     this.movedDuringDrag = false;
     this.previousPointer = null;
+    this.pressPoint = null;
     this.dragPane = null;
+    this.activatedPaneOnPress = false;
     this.pendingDepthDragProbeState = null;
     this.roiAnchorPixel = null;
     this.roiAdjustmentDrag = null;
@@ -1243,18 +1251,11 @@ export class ViewerInteraction {
     };
   }
 
-  private resolvePanePoint(
-    event: MouseEvent,
-    options: { activate?: boolean; preferDragPane?: boolean } = {}
-  ): PanePoint {
+  private resolvePanePoint(event: MouseEvent, preferDragPane = false): PanePoint {
     const elementPoint = this.getElementPoint(event);
-    const pane = options.preferDragPane && this.dragPane
+    const pane = preferDragPane && this.dragPane
       ? this.dragPane
       : this.resolvePaneAtElementPoint(elementPoint);
-    if (options.activate !== false) {
-      this.activatePane(pane);
-    }
-
     return this.createPanePoint(elementPoint, pane);
   }
 
@@ -1281,19 +1282,11 @@ export class ViewerInteraction {
       ?? createFallbackPane(this.callbacks.getViewport());
   }
 
-  private activatePane(pane: ViewerPaneRenderInfo): void {
+  private activatePane(pane: ViewerPaneRenderInfo): boolean {
     const activePath = this.callbacks.getActivePane?.().path ?? [];
-    if (samePanePath(pane.path, activePath)) {
-      this.lastRequestedActivePanePath = null;
-      return;
-    }
-
-    if (this.lastRequestedActivePanePath && samePanePath(this.lastRequestedActivePanePath, pane.path)) {
-      return;
-    }
-
-    this.lastRequestedActivePanePath = [...pane.path];
-    this.callbacks.onActivePaneChange?.([...pane.path]);
+    if (samePanePath(pane.path, activePath) || !this.callbacks.onActivePaneChange) return false;
+    this.callbacks.onActivePaneChange([...pane.path]);
+    return true;
   }
 
   private getActiveViewport(): ViewportInfo {
@@ -1713,8 +1706,8 @@ function isThreeDPanDragStart(event: PointerEvent, state: ViewerState): boolean 
   );
 }
 
-function isViewerContextMenuTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('.viewer-context-menu') !== null;
+function isViewerControlTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('.viewer-context-menu, .viewer-actions, .viewer-pane-overlay, .viewer-welcome') !== null;
 }
 
 function isValidViewport(viewport: ViewportInfo): boolean {

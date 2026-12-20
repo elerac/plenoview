@@ -2,6 +2,7 @@ import type { ViewerRuntimeUi } from '../ui/viewer-runtime-ui';
 import { DEFAULT_ENVIRONMENT_SPHERE_MATERIAL } from '../environment-sphere-material';
 import { normalizePathTracingMaxSamples } from '../path-tracing-settings';
 import { ViewerUiInvalidationFlags } from './viewer-app-ui';
+import { selectViewerPaneLabels } from './viewer-pane-state';
 import type { ViewerUiTransition } from './viewer-app-types';
 
 export function applyUiEffects(ui: ViewerRuntimeUi, transition: ViewerUiTransition): void {
@@ -42,6 +43,13 @@ export function applyUiEffects(ui: ViewerRuntimeUi, transition: ViewerUiTransiti
 
   if (invalidation & ViewerUiInvalidationFlags.ViewerPaneLayout) {
     ui.setViewerPaneLayout(snapshot.viewerPaneLayout);
+  }
+
+  if (invalidation & (
+    ViewerUiInvalidationFlags.ViewerPaneLayout | ViewerUiInvalidationFlags.OpenedImages |
+    ViewerUiInvalidationFlags.LayerOptions | ViewerUiInvalidationFlags.RgbGroupOptions
+  )) {
+    ui.setViewerPaneLabels?.(selectViewerPaneLabels(transition.state));
   }
 
   if (invalidation & ViewerUiInvalidationFlags.Exposure) {

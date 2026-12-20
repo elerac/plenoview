@@ -31,6 +31,17 @@ describe('viewer interaction roi gestures', () => {
     expect(harness.onCommitRoi).not.toHaveBeenCalled();
   });
 
+  it('does not lock a pixel after a slow drag made of single-pixel moves', () => {
+    const harness = createHarness();
+    dispatchPointer(harness.element, 'pointerdown', { pointerId: 1, clientX: 50, clientY: 50 });
+    for (let x = 51; x <= 55; x++) {
+      dispatchPointer(harness.element, 'pointermove', { pointerId: 1, clientX: x, clientY: 50 });
+    }
+    dispatchPointer(harness.element, 'pointerup', { pointerId: 1, clientX: 55, clientY: 50 });
+    expect(harness.onViewChange).toHaveBeenCalled();
+    expect(harness.onToggleLockPixel).not.toHaveBeenCalled();
+  });
+
   it('keeps plain click for probe lock toggling', () => {
     const harness = createHarness();
 
@@ -146,7 +157,7 @@ describe('viewer interaction roi gestures', () => {
     expect(harness.onToggleLockPixel).not.toHaveBeenCalled();
   });
 
-  it('maps pointer interaction through the pane-local viewport and activates that pane', () => {
+  it('uses the first click to activate a pane and the next to lock a pane-local pixel', () => {
     const harness = createHarness({}, {
       viewport: { width: 50, height: 100 },
       panes: [
@@ -166,6 +177,11 @@ describe('viewer interaction roi gestures', () => {
     dispatchPointer(harness.element, 'pointerup', { pointerId: 1, clientX: 75, clientY: 50 });
 
     expect(harness.onActivePaneChange).toHaveBeenCalledWith([1]);
+    expect(harness.onToggleLockPixel).not.toHaveBeenCalled();
+    expect(harness.onHoverPixel).toHaveBeenLastCalledWith({ ix: 5, iy: 5 });
+    dispatchPointer(harness.element, 'pointerdown', { pointerId: 2, clientX: 75, clientY: 50 });
+    dispatchPointer(harness.element, 'pointerup', { pointerId: 2, clientX: 75, clientY: 50 });
+    expect(harness.onActivePaneChange).toHaveBeenCalledTimes(1);
     expect(harness.onToggleLockPixel).toHaveBeenCalledWith({ ix: 5, iy: 5 });
   });
 
@@ -210,7 +226,7 @@ describe('viewer interaction roi gestures', () => {
     );
   });
 
-  it('keeps active pane selection on hover and wheel until a pane is clicked', () => {
+  it('keeps the active pane on hover and zooms the pane under the wheel', () => {
     const harness = createHarness({}, {
       viewport: { width: 50, height: 100 },
       panes: [
@@ -227,18 +243,57 @@ describe('viewer interaction roi gestures', () => {
     });
 
     dispatchPointer(harness.element, 'pointermove', { pointerId: 1, clientX: 75, clientY: 50 });
-    dispatchWheel(harness.element, { clientX: 75, clientY: 50, deltaY: 100 });
-
     expect(harness.onActivePaneChange).not.toHaveBeenCalled();
     expect(harness.onHoverPixel).toHaveBeenLastCalledWith(null);
     expect(harness.onViewChange).not.toHaveBeenCalled();
 
-    dispatchPointer(harness.element, 'pointerdown', { pointerId: 1, clientX: 75, clientY: 50 });
-    dispatchPointer(harness.element, 'pointerup', { pointerId: 1, clientX: 75, clientY: 50 });
-
+    dispatchWheel(harness.element, { clientX: 75, clientY: 50, deltaY: 100 });
     expect(harness.onActivePaneChange).toHaveBeenCalledTimes(1);
     expect(harness.onActivePaneChange).toHaveBeenCalledWith([1]);
-    expect(harness.onToggleLockPixel).toHaveBeenCalledWith({ ix: 5, iy: 5 });
+    expect(harness.onViewChange).toHaveBeenCalledTimes(1);
+    expect(harness.getState().zoom).toBeLessThan(10);
+    expect(harness.getState().panX).toBe(5);
+    expect(harness.onHoverPixel).toHaveBeenLastCalledWith({ ix: 5, iy: 5 });
+    expect(harness.onToggleLockPixel).not.toHaveBeenCalled();
+  });
+
+  it('pans an inactive pane immediately and retains the drag when crossing the divider', () => {
+    const harness = createHarness({}, {
+      panes: [
+        { path: [0], rect: { x: 0, y: 0, width: 50, height: 100 } },
+        { path: [1], rect: { x: 50, y: 0, width: 50, height: 100 } }
+      ]
+    });
+    dispatchPointer(harness.element, 'pointerdown', { pointerId: 1, clientX: 75, clientY: 50 });
+    dispatchPointer(harness.element, 'pointermove', { pointerId: 1, clientX: 35, clientY: 50 });
+    dispatchPointer(harness.element, 'pointerup', { pointerId: 1, clientX: 35, clientY: 50 });
+    expect(harness.onActivePaneChange).toHaveBeenCalledTimes(1);
+    expect(harness.onActivePaneChange).toHaveBeenCalledWith([1]);
+    expect(harness.getState().panX).toBe(9);
+    expect(harness.onToggleLockPixel).not.toHaveBeenCalled();
+  });
+
+  it('ignores pointer and wheel input from pane controls and menus', () => {
+    const harness = createHarness({}, {
+      panes: [
+        { path: [0], rect: { x: 0, y: 0, width: 50, height: 100 } },
+        { path: [1], rect: { x: 50, y: 0, width: 50, height: 100 } }
+      ]
+    });
+    for (const className of ['viewer-pane-overlay', 'viewer-actions', 'viewer-context-menu']) {
+      const control = document.createElement('div');
+      control.className = className;
+      const button = document.createElement('button');
+      control.append(button);
+      harness.element.append(control);
+      dispatchPointer(button, 'pointerdown', { pointerId: 1, clientX: 75, clientY: 50 });
+      dispatchPointer(button, 'pointermove', { pointerId: 1, clientX: 80, clientY: 50 });
+      dispatchPointer(button, 'pointerup', { pointerId: 1, clientX: 80, clientY: 50 });
+      dispatchWheel(button, { clientX: 75, clientY: 50, deltaY: 100 });
+    }
+    expect(harness.onActivePaneChange).not.toHaveBeenCalled();
+    expect(harness.onToggleLockPixel).not.toHaveBeenCalled();
+    expect(harness.onViewChange).not.toHaveBeenCalled();
   });
 
   it('does not cancel scrolling or activate viewer gestures when no image is loaded', () => {

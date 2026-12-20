@@ -400,6 +400,10 @@ function shouldEnsureActiveColormapLut(transition: ViewerStateTransition): boole
       return transition.state.activeSessionId === transition.intent.sessionId;
     case 'sessionClosed':
       return transition.previousState.activeSessionId === transition.intent.sessionId;
+    case 'viewerPaneActivated':
+    case 'viewerPaneAction':
+      return transition.previousState.activeSessionId !== transition.state.activeSessionId ||
+        transition.previousState.sessionState.activeColormapId !== transition.state.sessionState.activeColormapId;
     case 'activeLayerSet':
     case 'activeSessionReset':
       return true;
