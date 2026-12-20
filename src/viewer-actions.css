@@ -7,6 +7,11 @@
   gap: 6px;
 }
 
+.is-window-preview .viewer-actions {
+  top: calc(8px + env(safe-area-inset-top));
+  right: calc(8px + env(safe-area-inset-right));
+}
+
 .viewer-actions > button {
   min-height: 30px;
   padding: 4px 9px;

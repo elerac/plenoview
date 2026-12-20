@@ -149,6 +149,36 @@
   }
 }
 
+@media (orientation: landscape) and (max-height: 390px) {
+  .viewer-welcome {
+    gap: 6px;
+    padding: 6px;
+  }
+
+  .viewer-welcome-actions button {
+    padding-inline: 8px;
+  }
+}
+
+@media (max-width: 900px), (pointer: coarse) and (max-height: 520px) {
+  /* The strip derives square previews from tile height. Leave room for R, G and B. */
+  .bottom-panel .channel-thumbnail-tile-wrapper {
+    align-self: center;
+    max-height: calc((100cqw - 12px) / 3 + 22px);
+  }
+
+  .bottom-panel .channel-thumbnail-stack-toggle:not(.hidden) {
+    min-width: 44px;
+    min-height: 30px;
+  }
+
+  .bottom-panel .channel-thumbnail-stack-toggle::after {
+    content: "";
+    position: absolute;
+    inset: -8px -1px;
+  }
+}
+
 /* Keep the disclosure anchored to the tile as the preview shrinks. */
 .bottom-panel:not(.is-collapsed) .channel-thumbnail-strip {
   container: channel-strip / size;

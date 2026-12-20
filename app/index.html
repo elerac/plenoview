@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="robots" content="noindex,follow" />
     <title>Plenoview</title>
     <script>
@@ -1266,7 +1266,7 @@
                     <label for="colormap-gamma-slider">Gamma</label>
                     <div class="exposure-input-row">
                       <input id="colormap-gamma-slider" type="range" min="0.2" max="5" step="0.01" value="1" />
-                      <input id="colormap-gamma-value" type="number" min="0.2" max="5" step="0.01" value="1.0" />
+                      <input id="colormap-gamma-value" aria-label="Colormap gamma" type="number" min="0.2" max="5" step="0.01" value="1.0" />
                     </div>
                     <div class="colormap-toggle-row">
                       <label class="checkbox-control colormap-zero-center-control" for="colormap-zero-center-button">
@@ -1317,7 +1317,7 @@
                     <label for="gamma-slider">Gamma</label>
                     <div class="exposure-input-row">
                       <input id="gamma-slider" type="range" min="0.01" max="5" step="0.01" value="2.2" />
-                      <input id="gamma-value" type="number" min="0.01" max="5" step="0.01" value="2.2" />
+                      <input id="gamma-value" aria-label="Gamma" type="number" min="0.01" max="5" step="0.01" value="2.2" />
                     </div>
                   </div>
                 </div>
@@ -1682,8 +1682,10 @@
         <span id="status-file"></span>
         <span id="status-size"></span>
         <span id="status-channel-count"></span>
-        <span id="status-selection"></span>
-        <span id="status-view"></span>
+        <div class="status-readout">
+          <span id="status-selection"></span>
+          <span id="status-view"></span>
+        </div>
         <button id="viewer-compare-button" type="button" class="hidden" aria-controls="viewer-pane-toolbar"
                 title="Compare channels or images in two panes">Compare</button>
         <button type="button" id="status-fit" disabled title="Fit image to viewer">Fit</button>

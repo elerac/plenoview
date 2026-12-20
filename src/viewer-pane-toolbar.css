@@ -252,6 +252,11 @@
     min-height: 44px;
     min-width: 44px;
   }
+
+  /* Leave room for two menu rows, the comparison toolbar and the safe areas. */
+  .pane-options {
+    max-height: min(70dvh, 100dvh - 164px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
 }
 
 @media (max-width: 540px) {

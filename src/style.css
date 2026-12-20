@@ -329,7 +329,7 @@ output {
   isolation: isolate;
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  /* A 100vh minimum would push the footer behind Safari's expanded toolbar. */
   height: 100vh;
   height: 100dvh;
   gap: 4px;
@@ -360,9 +360,7 @@ output {
 
 .app-shell.is-window-preview .main-layout {
   display: block;
-  min-height: 100vh;
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
 }
 
 .app-shell.is-screenshot-selecting .app-menu-bar,
@@ -811,6 +809,15 @@ output {
 }
 
 @media (max-width: 620px), (hover: none) and (pointer: coarse) {
+  .app-shell:not(.is-desktop-native-menu, .is-desktop-custom-chrome, .is-desktop-titlebar-overlay) .app-menu-bar {
+    container: mobile-menu / inline-size;
+    --control-height-icon: 44px;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 0;
+    padding: 0;
+  }
+
   .app-menu {
     position: static;
   }
@@ -852,18 +859,73 @@ output {
   }
 }
 
+/* Measure the space between safe areas before putting shortcuts on their own row. */
+@container mobile-menu (min-width: 0px) {
+  .app-menu-title {
+    padding-inline: 8px;
+  }
+
+  .app-menu-nav, .app-menu, .app-menu-tab {
+    flex: 1 0 auto;
+  }
+
+  .app-menu-tab {
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 4px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .app-menu-actions {
+    gap: 0;
+  }
+
+  .app-menu-icon {
+    width: 19px;
+    height: 19px;
+  }
+}
+
+@container mobile-menu (min-width: 540px) and (max-width: 630px) {
+  .app-menu-title {
+    display: none;
+  }
+}
+
+@container mobile-menu (width < 540px) {
+  .app-menu > .app-menu-dropdown {
+    top: var(--control-height-icon);
+    z-index: 1;
+  }
+
+  .app-menu-actions {
+    flex: 1 0 100%;
+    border-top: 1px solid var(--panel-border);
+  }
+
+  .app-menu-actions-separator {
+    display: none;
+  }
+
+  .app-menu-icon-button {
+    flex: 1;
+  }
+}
+
 .viewer-context-menu {
   z-index: calc(var(--z-loading-overlay) + 1);
   min-width: 8.5rem;
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 #viewer-pane-swap-menu {
   width: max-content;
   max-width: min(22rem, 100%);
   min-width: min(10rem, 100%);
-  max-height: 100%;
-  overflow: auto;
-  overscroll-behavior: contain;
 }
 
 #viewer-pane-swap-menu .app-menu-item {
@@ -1807,82 +1869,6 @@ input[type='range'] {
 }
 
 @media (max-width: 520px) {
-  .app-menu-bar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "title actions"
-      "nav nav";
-    align-items: center;
-    gap: 4px 8px;
-    padding: 4px 6px;
-    overflow: visible;
-  }
-
-  .app-menu-title {
-    grid-area: title;
-    max-width: none;
-  }
-
-  .app-menu-nav {
-    grid-area: nav;
-    flex: none;
-    min-width: 0;
-    align-self: stretch;
-    overflow: visible;
-    scrollbar-width: none;
-  }
-
-  .app-menu-nav::-webkit-scrollbar {
-    display: none;
-  }
-
-  .app-menu {
-    flex: 0 0 auto;
-  }
-
-  .app-menu-tab {
-    min-height: var(--control-height-icon);
-  }
-
-  .app-menu-actions {
-    grid-area: actions;
-    margin-left: 0;
-  }
-
-  .app-shell.is-desktop-native-menu .app-menu-bar {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  .app-shell.is-desktop-native-menu .app-menu-actions {
-    margin-left: auto;
-  }
-
-  .app-shell.is-desktop-titlebar-overlay .app-menu-bar,
-  .app-shell.is-desktop-custom-chrome .app-menu-bar {
-    display: flex;
-    grid-template-columns: none;
-    grid-template-areas: none;
-    align-items: center;
-    gap: 8px;
-    overflow: visible;
-  }
-
-  .app-shell.is-desktop-titlebar-overlay .app-menu-actions,
-  .app-shell.is-desktop-custom-chrome .app-menu-actions {
-    grid-area: auto;
-  }
-
-  .app-shell.is-desktop-custom-chrome .desktop-window-controls {
-    display: flex;
-  }
-
-  .app-shell.is-window-preview.is-desktop-titlebar-overlay .app-menu-bar,
-  .app-shell.is-window-preview.is-desktop-custom-chrome .app-menu-bar {
-    display: none;
-  }
-
   .app-dialog {
     width: min(100%, 22rem);
   }
@@ -4500,6 +4486,10 @@ dialog.app-dialog--max-spp:not([open]) {
   text-overflow: ellipsis;
 }
 
+.status-readout {
+  display: contents;
+}
+
 #status-size, #status-view, #status-channel-count {
   flex: none;
 }
@@ -4570,36 +4560,71 @@ dialog.app-dialog--max-spp:not([open]) {
   cursor: crosshair;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 900px), (pointer: coarse) {
   .app-shell {
-    padding-bottom: max(4px, env(safe-area-inset-bottom));
+    padding: calc(4px + env(safe-area-inset-top)) calc(4px + env(safe-area-inset-right))
+      calc(4px + env(safe-area-inset-bottom)) calc(4px + env(safe-area-inset-left));
   }
 
+  .app-dialog-backdrop {
+    height: 100dvh;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+      max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  }
+
+  .app-dialog-backdrop .app-dialog {
+    --control-height-dialog: 40px;
+    max-height: min(42rem, 100%);
+  }
+
+  .app-dialog-actions button, .channel-recognition-toggle-grid label {
+    min-height: 44px;
+  }
+
+  .app-dialog-body {
+    overscroll-behavior: contain;
+  }
+
+  .app-shell :is(input[type=number], input[type=search], input[type=text], select, textarea) {
+    font-size: 16px;
+  }
+
+  /* WebKit can ignore min-height on native popup menus. */
+  .app-shell select:not([multiple]) {
+    height: 40px;
+  }
+
+  .app-menu-bar button, .panel-switcher button, .viewer-status button {
+    touch-action: manipulation;
+  }
+}
+
+@media (max-width: 900px), (pointer: coarse) and (max-height: 520px) {
   .main-layout {
-    --mobile-panel-height: clamp(134px, 32dvh, 320px);
+    /* Keep the viewer stable between tools and anchor the tabs even when closed. */
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) 42px var(--mobile-panel-height);
-    grid-template-areas: "viewer" "switcher" "tools";
+    grid-template-rows: minmax(0, 1fr) min(50%, clamp(124px, 25dvh, 184px)) 44px;
+    grid-template-areas: "viewer" "tools" "switcher";
     gap: 4px;
   }
 
-  .main-layout[data-panel=channels] {
-    --mobile-panel-height: 120px;
-  }
-
   .main-layout[data-panel=none] {
-    --mobile-panel-height: 0px;
+    grid-template-rows: minmax(0, 1fr) 44px;
+    grid-template-areas: "viewer" "switcher";
   }
 
   .panel-switcher {
     display: grid;
     grid-area: switcher;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 3px;
+    gap: 4px;
   }
 
   .panel-switcher button {
     padding: 0 2px;
+    font-size: var(--type-ui-size);
+    font-weight: 500;
   }
 
   .layout-resizer, .panel-collapse-button,
@@ -4620,44 +4645,130 @@ dialog.app-dialog--max-spp:not([open]) {
     width: 100%;
   }
 
+  .image-panel, .side-panel-body, .bottom-panel .channel-thumbnail-strip {
+    overscroll-behavior: contain;
+  }
+
   .side-panel-body {
     min-width: 0;
+    padding: 4px 8px 8px;
+  }
+
+  .image-browser-heading {
+    padding-block: 0;
+  }
+
+  .image-browser-toggle, .opened-file-action-button, .readout-block-toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  .opened-file-action-button svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .opened-file-row {
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    padding-block: 0;
+  }
+
+  .opened-file-thumbnail {
+    max-width: 34px;
+    max-height: 34px;
+  }
+
+  .opened-files-filter-shell, .image-panel .opened-file-rename-input,
+  .side-panel :is(button, .checkbox-control, input[type=number]) {
+    min-height: 40px;
+  }
+
+  [data-panel=inspect] #probe-panel {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .display-control-content, #exposure-control {
+    gap: 4px;
+  }
+
+  .display-control-content {
+    margin-top: 0;
+  }
+
+  .colormap-palette-control, #exposure-control {
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .exposure-input-row input[type=range] {
+    height: 40px;
+    margin: 0;
+  }
+
+  .exposure-input-row input[type=number] {
+    width: 4.5rem;
   }
 
   .viewer-status {
-    gap: 6px;
-    padding: 0;
+    gap: 8px;
+    min-width: 0;
+    padding: 4px 4px 4px 8px;
+    border: 1px solid var(--panel-border);
+    border-radius: var(--panel-radius);
+    background: var(--top-bar-surface);
   }
 
   .viewer-status button {
+    min-width: 44px;
     min-height: 44px;
-    padding-inline: 6px;
+    font-size: var(--type-ui-size);
+    font-weight: 500;
+    white-space: nowrap;
+    background: var(--control-surface);
+    border-color: var(--control-border);
+  }
+
+  #measure-roi {
+    min-width: 7.75em;
   }
 }
 
-@media (max-width: 420px) {
-  .viewer-status:has(#viewer-compare-button:not(.hidden)) #status-file {
+@media (max-width: 559px) {
+  .viewer-status {
+    gap: 4px;
+  }
+
+  #status-file, #status-size {
     display: none;
   }
+
+  .status-readout {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  #status-selection {
+    font-size: var(--type-ui-size);
+    font-weight: 600;
+  }
+}
+
+@media (max-width: 359px) {
   .viewer-status button {
     padding-inline: 4px;
+    font-size: var(--type-label-size);
   }
 }
 
-@media (max-width: 480px) {
-  #status-size {
-    display: none;
-  }
-
-  #status-file {
-    max-width: 24%;
-  }
-}
-
-@media (max-width: 900px) and (max-height: 520px) and (min-width: 560px) {
+@media (orientation: landscape) and (max-height: 520px) and ((max-width: 900px) or (pointer: coarse)) {
   .main-layout:not([data-panel=none]) {
-    grid-template-columns: minmax(0, 1fr) min(43vw, 320px);
+    grid-template-columns: minmax(0, 1fr) clamp(224px, 43%, 320px);
     grid-template-areas: "viewer tools" "switcher switcher";
-    grid-template-rows: minmax(0, 1fr) 40px;
+    grid-template-rows: minmax(0, 1fr) 44px;
   }
 }
