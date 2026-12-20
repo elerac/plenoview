@@ -412,7 +412,7 @@ describe('channel thumbnail service', () => {
         readonly height: number
       ) {}
     });
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       putImageData: vi.fn()
     } as unknown as CanvasRenderingContext2D);
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,fallback');
@@ -440,6 +440,7 @@ describe('channel thumbnail service', () => {
       selection
     });
 
+    expect(getContext).toHaveBeenCalledWith('2d', { willReadFrequently: true });
     expect(onThumbnailReady).toHaveBeenCalledWith({
       sessionId: session.id,
       requestKey: 'request-1',

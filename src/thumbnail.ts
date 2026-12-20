@@ -306,7 +306,9 @@ export function createOpenedImageThumbnailDataUrlFromPixels(
   canvas.width = pixels.width;
   canvas.height = pixels.height;
 
-  const context = canvas.getContext('2d');
+  // These pixels are already on the CPU. Keep PNG readback from waiting on
+  // unrelated WebGL draws, especially the first panorama frame.
+  const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) {
     return null;
   }
