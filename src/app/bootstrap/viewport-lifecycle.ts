@@ -138,6 +138,7 @@ export function createViewerInteraction({
       });
     },
     isProbeEnabled: () => ui.probeEnabled !== false,
+    isRoiMeasurementActive: () => ui.roiMeasurementActive === true,
     onDraftRoi: (roi) => {
       interactionCoordinator.enqueueDraftRoi(roi);
     },
@@ -146,6 +147,7 @@ export function createViewerInteraction({
         type: 'roiSet',
         roi
       });
+      ui.finishRoiMeasurement?.();
     },
     onRoiInteractionState: (state) => {
       interactionCoordinator.enqueueRoiInteractionState(state);

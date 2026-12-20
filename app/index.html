@@ -107,6 +107,7 @@
       })();
     </script>
     <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/viewer-actions.css" />
     <link rel="stylesheet" href="/src/viewer-controls.css" />
   </head>
   <body>
@@ -1155,13 +1156,20 @@
         </form>
       </div>
 
-      <main id="main-layout" class="main-layout">
+      <main id="main-layout" class="main-layout" data-panel="channels">
+        <nav class="panel-switcher" aria-label="Viewer panels">
+          <button type="button" data-panel="files" aria-controls="image-panel" aria-pressed="false">Files</button>
+          <button type="button" data-panel="channels" aria-controls="bottom-panel" aria-pressed="true">Channels</button>
+          <button type="button" data-panel="display" aria-controls="display-control-panel" aria-pressed="false">Display</button>
+          <button type="button" data-panel="inspect" aria-controls="inspector-panel" aria-pressed="false">Inspect</button>
+        </nav>
         <div id="right-stack" class="right-stack panel-shell panel-shell--right">
           <aside id="inspector-panel" class="side-panel">
             <div class="side-panel-body">
               <section id="display-control-panel" class="readout-block display-control-panel" aria-labelledby="display-control-heading">
                 <div class="readout-block-header">
-                  <h2 id="display-control-heading">Display</h2>
+                  <h2 id="display-control-heading">Display<span id="display-pane-id"></span></h2>
+                  <button id="display-reset-button" class="inspector-reset" type="button" aria-label="Reset display" disabled>Reset</button>
                   <button
                     id="display-control-toggle"
                     class="readout-block-toggle"
@@ -1181,10 +1189,10 @@
                     </label>
                   </div>
                   <div id="colormap-range-control" class="control-block colormap-range-control hidden">
-                    <label for="colormap-exposure-slider">EV</label>
+                    <label for="colormap-exposure-slider">Exposure (EV)</label>
                     <div class="exposure-input-row">
                       <input id="colormap-exposure-slider" type="range" min="-10" max="10" step="0.1" value="0" />
-                      <input id="colormap-exposure-value" type="number" min="-10" max="10" step="0.1" value="0.0" />
+                      <input id="colormap-exposure-value" aria-label="Colormap exposure (EV)" type="number" min="-10" max="10" step="0.1" value="0.0" />
                     </div>
                     <label for="colormap-gamma-slider">Gamma</label>
                     <div class="exposure-input-row">
@@ -1217,6 +1225,8 @@
                     </div>
                     <div class="colormap-range-heading">
                       <span id="colormap-range-reset-label" class="resettable-control-label" title="Double-click to reset range">Range</span>
+                      <span id="colormap-range-mode" class="inspector-mode"></span>
+                      <button id="colormap-reset-range-button" class="inspector-reset" type="button" aria-label="Reset range" title="Restore automatic range" disabled>Reset</button>
                     </div>
                     <div id="colormap-range-slider" class="colormap-range-slider" aria-label="Colormap vmin and vmax">
                       <div class="colormap-range-track" aria-hidden="true"></div>
@@ -1233,7 +1243,7 @@
                     <label for="exposure-slider">Exposure (EV)</label>
                     <div class="exposure-input-row">
                       <input id="exposure-slider" type="range" min="-10" max="10" step="0.1" value="0" />
-                      <input id="exposure-value" type="number" min="-10" max="10" step="0.1" value="0.0" />
+                      <input id="exposure-value" aria-label="Exposure (EV)" type="number" min="-10" max="10" step="0.1" value="0.0" />
                     </div>
                     <label for="gamma-slider">Gamma</label>
                     <div class="exposure-input-row">
@@ -1316,7 +1326,7 @@
                   </button>
                 </div>
                 <div id="roi-content" class="readout-block-content">
-                  <p id="roi-empty-state" class="roi-empty-state">Shift-drag in Image viewer to create ROI.</p>
+                  <p id="roi-empty-state" class="roi-empty-state">Use Measure ROI or Shift-drag.</p>
                   <div id="roi-details" class="roi-details hidden">
                     <div class="roi-summary">
                       <div class="roi-summary-row">
@@ -1342,9 +1352,31 @@
                 </div>
               </section>
 
+              <section id="image-stats-panel" class="readout-block">
+                <div class="readout-block-header">
+                  <h2>Image Stats</h2>
+                  <button
+                    id="image-stats-toggle"
+                    class="readout-block-toggle"
+                    type="button"
+                    aria-expanded="true"
+                    aria-controls="image-stats-content"
+                    aria-label="Collapse Image Stats section"
+                  >
+                    <span class="readout-block-chevron" aria-hidden="true"></span>
+                  </button>
+                </div>
+                <div id="image-stats-content" class="readout-block-content">
+                  <p id="image-stats-empty-state" class="image-stats-empty-state">No image statistics available.</p>
+                  <p id="image-stats-loading-state" class="image-stats-loading-state hidden">Calculating...</p>
+                  <div id="image-stats-table" class="image-stats-table hidden" aria-label="Image statistics"></div>
+                </div>
+              </section>
+
               <section id="viewer-state-panel" class="readout-block">
                 <div class="readout-block-header">
                   <h2 id="viewer-state-heading">View</h2>
+                  <button id="viewer-state-reset-button" class="inspector-reset" type="button" aria-label="Reset view" disabled>Reset</button>
                   <button
                     id="viewer-state-toggle"
                     class="readout-block-toggle"
@@ -1409,27 +1441,6 @@
                 </div>
               </section>
 
-              <section id="image-stats-panel" class="readout-block">
-                <div class="readout-block-header">
-                  <h2>Image Stats</h2>
-                  <button
-                    id="image-stats-toggle"
-                    class="readout-block-toggle"
-                    type="button"
-                    aria-expanded="true"
-                    aria-controls="image-stats-content"
-                    aria-label="Collapse Image Stats section"
-                  >
-                    <span class="readout-block-chevron" aria-hidden="true"></span>
-                  </button>
-                </div>
-                <div id="image-stats-content" class="readout-block-content">
-                  <p id="image-stats-empty-state" class="image-stats-empty-state">No image statistics available.</p>
-                  <p id="image-stats-loading-state" class="image-stats-loading-state hidden">Calculating...</p>
-                  <div id="image-stats-table" class="image-stats-table hidden" aria-label="Image statistics"></div>
-                </div>
-              </section>
-
             </div>
           </aside>
           <button
@@ -1444,8 +1455,15 @@
 
         <div id="right-panel-resizer" class="layout-resizer layout-resizer--vertical" role="separator" tabindex="0" aria-label="Resize viewer and inspector panels" aria-orientation="vertical"></div>
 
-        <section id="viewer-container" class="viewer-container">
+        <section id="viewer-container" class="viewer-container" tabindex="-1" aria-label="Image viewer">
           <canvas id="gl-canvas"></canvas>
+          <div id="viewer-welcome" class="viewer-welcome" hidden>
+            <p>Drop EXR files or a folder here</p>
+            <div class="viewer-welcome-actions">
+              <button id="viewer-open-file" type="button">Open EXR…</button>
+              <button id="viewer-open-sample" type="button" title="Open the Cornell Box from Gallery">Try sample</button>
+            </div>
+          </div>
           <div class="panorama-preparing" role="status" aria-live="polite" aria-atomic="true">
             <span class="panorama-preparing-spinner" aria-hidden="true"></span>
             <div>
@@ -1453,12 +1471,17 @@
               <span class="panorama-preparing-detail">Preparing graphics shaders and material lighting. Controls remain available.</span>
             </div>
           </div>
+          <div id="measure-hint" class="hidden" role="status">Drag on the image to measure a region</div>
           <canvas id="overlay-canvas"></canvas>
           <canvas id="probe-overlay-canvas"></canvas>
           <svg id="ruler-overlay-svg" aria-hidden="true"></svg>
           <div id="ruler-label-overlay" class="ruler-label-overlay" aria-hidden="true"></div>
-          <div id="viewer-pane-overlay" class="viewer-pane-overlay" aria-hidden="true"></div>
-          <div id="screenshot-selection-overlay" class="screenshot-selection-overlay hidden" aria-hidden="true">
+          <div id="viewer-pane-overlay" class="viewer-pane-overlay"></div>
+          <div class="viewer-actions">
+            <button id="viewer-exit-preview-button" type="button" class="hidden">Exit Preview</button>
+          </div>
+          <div id="screenshot-selection-overlay" class="screenshot-selection-overlay hidden" role="dialog" aria-modal="true" aria-label="Screenshot selection" aria-describedby="screenshot-keys">
+            <span id="screenshot-keys">Arrows move · Shift + arrows resize · Page Up / Down changes region</span>
             <div id="screenshot-selection-mask-top" class="screenshot-selection-mask"></div>
             <div id="screenshot-selection-mask-right" class="screenshot-selection-mask"></div>
             <div id="screenshot-selection-mask-bottom" class="screenshot-selection-mask"></div>
@@ -1585,6 +1608,17 @@
           ></button>
         </div>
       </main>
+      <div id="viewer-status" class="viewer-status" role="group" aria-label="Image information">
+        <span id="status-file"></span>
+        <span id="status-size"></span>
+        <span id="status-channel-count"></span>
+        <span id="status-selection"></span>
+        <span id="status-view"></span>
+        <button id="viewer-compare-button" type="button" class="hidden" aria-controls="viewer-pane-toolbar"
+                title="Compare channels or images in two panes">Compare</button>
+        <button type="button" id="status-fit" disabled title="Fit image to viewer">Fit</button>
+        <button type="button" id="measure-roi" disabled aria-pressed="false" title="Drag to measure a region (Shift + drag)">Measure ROI</button>
+      </div>
     </div>
 
     <script>

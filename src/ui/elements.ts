@@ -9,6 +9,14 @@ export interface Elements {
   appFullscreenButton: HTMLButtonElement;
   settingsDialogButton: HTMLButtonElement;
   appIconTooltip: HTMLElement;
+  statusFile: HTMLElement;
+  statusSize: HTMLElement;
+  statusChannelCount: HTMLElement;
+  statusSelection: HTMLElement;
+  statusView: HTMLElement;
+  statusFit: HTMLButtonElement;
+  measureRoi: HTMLButtonElement;
+  measureHint: HTMLElement;
   mainLayout: HTMLElement;
   rightStack: HTMLElement;
   sidePanel: HTMLElement;
@@ -152,6 +160,13 @@ export interface Elements {
   exportColormapDialogError: HTMLElement;
   exportColormapDialogCancelButton: HTMLButtonElement;
   exportColormapDialogSubmitButton: HTMLButtonElement;
+  viewerWelcome: HTMLDivElement;
+  viewerOpenFile: HTMLButtonElement;
+  viewerOpenSample: HTMLButtonElement;
+  displayResetButton: HTMLButtonElement;
+  viewerStateResetButton: HTMLButtonElement;
+  colormapRangeMode: HTMLSpanElement;
+  colormapRangeResetButton: HTMLButtonElement;
   displayControlHeading: HTMLHeadingElement;
   displayControlToggle: HTMLButtonElement;
   displayControlContent: HTMLDivElement;
@@ -271,6 +286,8 @@ export interface Elements {
   rulerOverlaySvg: SVGSVGElement;
   rulerLabelOverlay: HTMLDivElement;
   viewerPaneOverlay: HTMLDivElement;
+  viewerCompareButton: HTMLButtonElement;
+  viewerExitPreviewButton: HTMLButtonElement;
   screenshotSelectionOverlay: HTMLDivElement;
   screenshotSelectionMaskTop: HTMLDivElement;
   screenshotSelectionMaskRight: HTMLDivElement;
@@ -334,6 +351,8 @@ export type ColormapPanelElements = Pick<
   | 'stokesAolpModulationValueButton'
   | 'stokesAolpModulationSaturationButton'
   | 'colormapRangeResetLabel'
+  | 'colormapRangeMode'
+  | 'colormapRangeResetButton'
   | 'colormapZeroCenterButton'
   | 'colormapReverseButton'
   | 'colormapRangeSlider'
@@ -388,6 +407,8 @@ export type WindowPreviewElements = Pick<
   | 'viewerContainer'
   | 'windowNormalMenuItem'
   | 'windowFullScreenPreviewMenuItem'
+  | 'viewerExitPreviewButton'
+  | 'windowMenuButton'
 >;
 
 export type ExportImageDialogElements = Pick<
@@ -605,6 +626,14 @@ export function resolveElements(): Elements {
     appFullscreenButton: requireElement('app-fullscreen-button', HTMLButtonElement),
     settingsDialogButton: requireElement('settings-dialog-button', HTMLButtonElement),
     appIconTooltip: requireElement('app-icon-tooltip', HTMLElement),
+    statusFile: requireElement('status-file', HTMLElement),
+    statusSize: requireElement('status-size', HTMLElement),
+    statusChannelCount: requireElement('status-channel-count', HTMLElement),
+    statusSelection: requireElement('status-selection', HTMLElement),
+    statusView: requireElement('status-view', HTMLElement),
+    statusFit: requireElement('status-fit', HTMLButtonElement),
+    measureRoi: requireElement('measure-roi', HTMLButtonElement),
+    measureHint: requireElement('measure-hint', HTMLElement),
     mainLayout: requireElement('main-layout', HTMLElement),
     rightStack: requireElement('right-stack', HTMLElement),
     sidePanel: requireElement('inspector-panel', HTMLElement),
@@ -757,6 +786,13 @@ export function resolveElements(): Elements {
     exportColormapDialogError: requireElement('export-colormap-dialog-error', HTMLElement),
     exportColormapDialogCancelButton: requireElement('export-colormap-dialog-cancel-button', HTMLButtonElement),
     exportColormapDialogSubmitButton: requireElement('export-colormap-dialog-submit-button', HTMLButtonElement),
+    viewerWelcome: requireElement('viewer-welcome', HTMLDivElement),
+    viewerOpenFile: requireElement('viewer-open-file', HTMLButtonElement),
+    viewerOpenSample: requireElement('viewer-open-sample', HTMLButtonElement),
+    displayResetButton: requireElement('display-reset-button', HTMLButtonElement),
+    viewerStateResetButton: requireElement('viewer-state-reset-button', HTMLButtonElement),
+    colormapRangeMode: requireElement('colormap-range-mode', HTMLSpanElement),
+    colormapRangeResetButton: requireElement('colormap-reset-range-button', HTMLButtonElement),
     displayControlHeading: requireElement('display-control-heading', HTMLHeadingElement),
     displayControlToggle: requireElement('display-control-toggle', HTMLButtonElement),
     displayControlContent: requireElement('display-control-content', HTMLDivElement),
@@ -876,6 +912,8 @@ export function resolveElements(): Elements {
     rulerOverlaySvg: requireElement('ruler-overlay-svg', SVGSVGElement),
     rulerLabelOverlay: requireElement('ruler-label-overlay', HTMLDivElement),
     viewerPaneOverlay: requireElement('viewer-pane-overlay', HTMLDivElement),
+    viewerCompareButton: requireElement('viewer-compare-button', HTMLButtonElement),
+    viewerExitPreviewButton: requireElement('viewer-exit-preview-button', HTMLButtonElement),
     screenshotSelectionOverlay: requireElement('screenshot-selection-overlay', HTMLDivElement),
     screenshotSelectionMaskTop: requireElement('screenshot-selection-mask-top', HTMLDivElement),
     screenshotSelectionMaskRight: requireElement('screenshot-selection-mask-right', HTMLDivElement),

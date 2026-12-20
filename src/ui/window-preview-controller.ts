@@ -11,6 +11,9 @@ export class WindowPreviewController implements Disposable {
   private disposed = false;
 
   constructor(private readonly elements: WindowPreviewElements) {
+    this.disposables.addEventListener(elements.viewerExitPreviewButton, 'click', () => {
+      void this.exit();
+    });
     this.disposables.addEventListener(document, 'fullscreenchange', () => {
       this.syncState();
     });
@@ -120,7 +123,14 @@ export class WindowPreviewController implements Disposable {
   }
 
   private setWindowPreviewFallback(active: boolean): void {
+    if (active === this.fullScreenPreviewFallbackActive) return;
     this.fullScreenPreviewFallbackActive = active;
     this.elements.appShell.classList.toggle(WINDOW_PREVIEW_CLASS, active);
+    this.elements.viewerExitPreviewButton.classList.toggle('hidden', !active);
+    if (active) {
+      this.elements.viewerExitPreviewButton.focus({ preventScroll: true });
+    } else {
+      this.elements.windowMenuButton.focus({ preventScroll: true });
+    }
   }
 }

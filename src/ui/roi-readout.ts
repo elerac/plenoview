@@ -1,4 +1,4 @@
-import { formatOverlayValue } from '../value-format';
+import { buildStatsRows } from './stats-table';
 import type { ImageRoi, RoiStats } from '../types';
 import type { RoiReadoutElements } from './elements';
 
@@ -25,7 +25,7 @@ export function setRoiReadout(
   elements.roiSize.textContent = `${readout.stats.width} × ${readout.stats.height} px`;
   elements.roiPixelCount.textContent = String(readout.stats.pixelCount);
   elements.roiValidCount.textContent = formatRoiValidCounts(readout.stats);
-  renderRoiStats(elements, readout.stats);
+  elements.roiStats.replaceChildren(...buildStatsRows('roi', readout.stats.channels));
 }
 
 export function formatRoiBounds(roi: ImageRoi): string {
@@ -36,44 +36,4 @@ export function formatRoiValidCounts(stats: RoiStats): string {
   return stats.channels
     .map((channel) => `${channel.label} ${channel.validPixelCount}/${stats.pixelCount}`)
     .join(', ');
-}
-
-function renderRoiStats(elements: RoiReadoutElements, stats: RoiStats): void {
-  elements.roiStats.replaceChildren(
-    buildRoiStatsHeaderRow(),
-    ...stats.channels.map((channel) => {
-      const row = document.createElement('div');
-      row.className = 'roi-stats-row';
-      row.append(
-        buildRoiStatsCell('roi-stats-cell roi-stats-cell--label', channel.label),
-        buildRoiStatsCell('roi-stats-cell roi-stats-cell--data', formatRoiStatValue(channel.min)),
-        buildRoiStatsCell('roi-stats-cell roi-stats-cell--data', formatRoiStatValue(channel.mean)),
-        buildRoiStatsCell('roi-stats-cell roi-stats-cell--data', formatRoiStatValue(channel.max))
-      );
-      return row;
-    })
-  );
-}
-
-function formatRoiStatValue(value: number | null): string {
-  return value === null ? 'n/a' : formatOverlayValue(value);
-}
-
-function buildRoiStatsHeaderRow(): HTMLDivElement {
-  const row = document.createElement('div');
-  row.className = 'roi-stats-row roi-stats-row--header';
-  row.append(
-    buildRoiStatsCell('roi-stats-cell roi-stats-cell--label', 'Channel'),
-    buildRoiStatsCell('roi-stats-cell', 'Min'),
-    buildRoiStatsCell('roi-stats-cell', 'Mean'),
-    buildRoiStatsCell('roi-stats-cell', 'Max')
-  );
-  return row;
-}
-
-function buildRoiStatsCell(className: string, text: string): HTMLSpanElement {
-  const cell = document.createElement('span');
-  cell.className = className;
-  cell.textContent = text;
-  return cell;
 }

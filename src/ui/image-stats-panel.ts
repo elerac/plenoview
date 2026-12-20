@@ -1,4 +1,4 @@
-import { formatOverlayValue } from '../value-format';
+import { buildStatsRows } from './stats-table';
 import type { ImageStatsReadoutModel } from '../app/viewer-app-types';
 import type { ImageStats, StatsChannelSummary } from '../types';
 import type { ImageStatsPanelElements } from './elements';
@@ -33,48 +33,36 @@ export function setImageStats(
 }
 
 function renderImageStatsTable(elements: ImageStatsPanelElements, stats: ImageStats): void {
-  elements.imageStatsTable.replaceChildren(
-    buildImageStatsHeaderRow(),
-    ...stats.channels.map((channel) => buildImageStatsRow(channel, stats.pixelCount))
-  );
+  const table = elements.imageStatsTable;
+  const details = document.createElement('details');
+  details.open = table.querySelector('details')?.open ?? false;
+  const summary = document.createElement('summary');
+  const invalid = stats.channels.reduce((sum, channel) => sum + countInvalid(channel), 0);
+  summary.textContent = `${stats.pixelCount} pixels · ${invalid} invalid values`;
+  summary.classList.toggle('has-invalid-values', invalid > 0);
+  details.append(summary);
+  for (const channel of stats.channels) {
+    const heading = document.createElement('strong');
+    heading.textContent = channel.label;
+    const breakdown = document.createElement('dl');
+    for (const [name, value] of [
+      ['Finite', channel.validPixelCount], ['NaN', channel.nanPixelCount],
+      ['−Inf', channel.negativeInfinityPixelCount], ['+Inf', channel.positiveInfinityPixelCount],
+      ['Invalid', formatInvalidPercent(channel, stats.pixelCount)]
+    ] as const) {
+      const label = document.createElement('dt');
+      const count = document.createElement('dd');
+      label.textContent = name;
+      count.textContent = String(value);
+      breakdown.append(label, count);
+    }
+    details.append(heading, breakdown);
+  }
+  table.replaceChildren(...buildStatsRows('image', stats.channels), details);
 }
 
-function buildImageStatsHeaderRow(): HTMLDivElement {
-  const row = document.createElement('div');
-  row.className = 'image-stats-row image-stats-row--header';
-  row.append(
-    buildImageStatsCell('image-stats-cell image-stats-cell--label', 'Channel'),
-    buildImageStatsCell('image-stats-cell', 'Min'),
-    buildImageStatsCell('image-stats-cell', 'Mean'),
-    buildImageStatsCell('image-stats-cell', 'Max'),
-    buildImageStatsCell('image-stats-cell', 'Finite'),
-    buildImageStatsCell('image-stats-cell', 'NaN'),
-    buildImageStatsCell('image-stats-cell', '-Inf'),
-    buildImageStatsCell('image-stats-cell', '+Inf'),
-    buildImageStatsCell('image-stats-cell', 'Invalid %')
-  );
-  return row;
-}
-
-function buildImageStatsRow(channel: StatsChannelSummary, pixelCount: number): HTMLDivElement {
-  const row = document.createElement('div');
-  row.className = 'image-stats-row';
-  row.append(
-    buildImageStatsCell('image-stats-cell image-stats-cell--label', channel.label),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', formatImageStatsValue(channel.min)),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', formatImageStatsValue(channel.mean)),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', formatImageStatsValue(channel.max)),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', String(channel.validPixelCount)),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', String(channel.nanPixelCount)),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', String(channel.negativeInfinityPixelCount)),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', String(channel.positiveInfinityPixelCount)),
-    buildImageStatsCell('image-stats-cell image-stats-cell--data', formatInvalidPercent(channel, pixelCount))
-  );
-  return row;
-}
-
-function formatImageStatsValue(value: number | null): string {
-  return value === null ? 'n/a' : formatOverlayValue(value);
+function countInvalid(channel: StatsChannelSummary): number {
+  return channel.nanPixelCount + channel.negativeInfinityPixelCount + channel.positiveInfinityPixelCount;
 }
 
 function formatInvalidPercent(channel: StatsChannelSummary, pixelCount: number): string {
@@ -82,15 +70,13 @@ function formatInvalidPercent(channel: StatsChannelSummary, pixelCount: number):
     return '0%';
   }
 
-  const invalidCount =
-    channel.nanPixelCount +
-    channel.negativeInfinityPixelCount +
-    channel.positiveInfinityPixelCount;
+  const invalidCount = countInvalid(channel);
   if (invalidCount === 0) {
     return '0%';
   }
 
   const percent = (invalidCount / pixelCount) * 100;
+  if (percent < 0.01) return '<0.01%';
   if (percent < 0.1) {
     return `${percent.toFixed(2)}%`;
   }
@@ -98,11 +84,4 @@ function formatInvalidPercent(channel: StatsChannelSummary, pixelCount: number):
     return `${percent.toFixed(1)}%`;
   }
   return `${percent.toFixed(0)}%`;
-}
-
-function buildImageStatsCell(className: string, text: string): HTMLSpanElement {
-  const cell = document.createElement('span');
-  cell.className = className;
-  cell.textContent = text;
-  return cell;
 }

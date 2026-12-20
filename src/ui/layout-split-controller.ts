@@ -361,6 +361,8 @@ export class LayoutSplitController implements Disposable {
     this.elements.imagePanel.classList.toggle('is-collapsed', renderedCollapseState.imagePanelCollapsed);
     this.elements.rightStack.classList.toggle('is-collapsed', renderedCollapseState.rightPanelCollapsed);
     this.elements.bottomPanel.classList.toggle('is-collapsed', renderedCollapseState.bottomPanelCollapsed);
+    this.elements.imagePanelContent.inert = renderedCollapseState.imagePanelCollapsed;
+    this.elements.sidePanel.inert = renderedCollapseState.rightPanelCollapsed;
     this.elements.imagePanelContent.classList.toggle('is-collapsed', renderedCollapseState.imagePanelCollapsed);
     this.elements.sidePanel.classList.toggle('is-collapsed', renderedCollapseState.rightPanelCollapsed);
     this.elements.bottomPanelContent.classList.toggle('is-collapsed', renderedCollapseState.bottomPanelCollapsed);

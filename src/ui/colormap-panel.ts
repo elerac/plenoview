@@ -73,6 +73,9 @@ export class ColormapPanel implements Disposable {
       this.callbacks.onColormapChange(target.value === NONE_COLORMAP_OPTION_VALUE ? null : target.value);
     });
 
+    this.disposables.addEventListener(this.elements.colormapRangeResetButton, 'click', () => {
+      this.callbacks.onColormapRangeReset();
+    });
     this.disposables.addEventListener(this.elements.colormapRangeResetLabel, 'dblclick', () => {
       if (this.elements.colormapRangeResetLabel.getAttribute('aria-disabled') === 'true') {
         return;
@@ -163,11 +166,11 @@ export class ColormapPanel implements Disposable {
     this.bindResettableControlLabel(this.elements.colormapExposureSlider, () => {
       this.setColormapExposure(DEFAULT_COLORMAP_EXPOSURE_EV);
       this.callbacks.onColormapExposureChange(DEFAULT_COLORMAP_EXPOSURE_EV);
-    }, 'Double-click to reset EV');
+    }, 'Double-click to reset exposure');
     this.bindResettableControlLabel(this.elements.colormapGammaSlider, () => {
       this.setColormapGamma(DEFAULT_COLORMAP_GAMMA);
       this.callbacks.onColormapGammaChange(DEFAULT_COLORMAP_GAMMA);
-    }, 'Double-click to reset Gamma');
+    }, 'Double-click to reset gamma');
   }
 
   dispose(): void {
@@ -356,6 +359,7 @@ export class ColormapPanel implements Disposable {
     this.currentAutoColormapRange = cloneRange(autoRange);
     this.currentColormapZeroCentered = zeroCentered;
     this.elements.colormapRangeResetLabel.dataset.rangeMode = alwaysAuto ? 'alwaysAuto' : 'manual';
+    this.elements.colormapRangeMode.textContent = range ? (alwaysAuto ? 'Auto' : 'Manual') : '';
     this.elements.colormapZeroCenterButton.checked = zeroCentered;
 
     this.updateDisabledStates();
@@ -561,10 +565,9 @@ export class ColormapPanel implements Disposable {
     this.elements.colormapSelect.disabled = unavailable || !this.hasColormapOptions;
     this.setRgbControlsDisabled(unavailable || this.isColormapEnabled);
     this.setColormapTransferControlsDisabled(colormapDisabled);
-    this.elements.colormapRangeResetLabel.setAttribute(
-      'aria-disabled',
-      advancedDisabled || !this.currentAutoColormapRange ? 'true' : 'false'
-    );
+    const resetDisabled = advancedDisabled || !this.currentAutoColormapRange;
+    this.elements.colormapRangeResetButton.disabled = resetDisabled;
+    this.elements.colormapRangeResetLabel.setAttribute('aria-disabled', String(resetDisabled));
     this.elements.colormapZeroCenterButton.disabled = advancedDisabled;
     this.elements.colormapReverseButton.disabled = colormapDisabled;
     this.elements.colormapVminSlider.disabled = advancedDisabled;

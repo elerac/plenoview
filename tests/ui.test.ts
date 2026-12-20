@@ -1303,6 +1303,37 @@ describe('top bar and display controls', () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it('offers file and gallery actions when idle and enables resets only for an active image', () => {
+    installUiFixture();
+    const onOpenFileClick = vi.fn();
+    const onGalleryImageSelected = vi.fn();
+    const onResetView = vi.fn();
+    const onViewerStateReset = vi.fn();
+    const ui = new ViewerUi(createUiCallbacks({ onOpenFileClick, onGalleryImageSelected, onResetView, onViewerStateReset }));
+    const welcome = document.getElementById('viewer-welcome')!;
+    const resetDisplay = document.getElementById('display-reset-button') as HTMLButtonElement;
+    const resetView = document.getElementById('viewer-state-reset-button') as HTMLButtonElement;
+    expect(welcome.hidden).toBe(false);
+    expect(resetDisplay.disabled).toBe(true);
+    expect(resetView.disabled).toBe(true);
+    document.getElementById('viewer-open-file')!.click();
+    expect(onOpenFileClick).toHaveBeenCalledOnce();
+    document.getElementById('viewer-open-sample')!.click();
+    expect(onGalleryImageSelected).toHaveBeenCalledWith('cbox-rgb');
+    ui.setLoading(true);
+    expect(welcome.hidden).toBe(true);
+    ui.setOpenedImageOptions([{ id: '1', label: 'sample.exr' }], '1');
+    expect(resetView.disabled).toBe(true);
+    ui.setLoading(false);
+    expect(welcome.hidden).toBe(true);
+    resetDisplay.click();
+    resetView.click();
+    expect(onResetView).toHaveBeenCalledOnce();
+    expect(onViewerStateReset).toHaveBeenCalledOnce();
+    ui.setOpenedImageOptions([], null);
+    expect(welcome.hidden).toBe(false);
+  });
+
   it('dispatches display reset from a Display heading double-click', () => {
     installUiFixture();
 
@@ -1679,7 +1710,9 @@ describe('top bar and display controls', () => {
     const ui = new ViewerUi(createUiCallbacks({ onColormapRangeReset }));
     const rangeLabel = document.getElementById('colormap-range-reset-label') as HTMLSpanElement;
 
-    expect(document.getElementById('colormap-reset-range-button')).toBeNull();
+    const rangeReset = document.getElementById('colormap-reset-range-button') as HTMLButtonElement;
+    const rangeMode = document.getElementById('colormap-range-mode')!;
+    expect(rangeReset.disabled).toBe(true);
 
     rangeLabel.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, button: 0 }));
     expect(onColormapRangeReset).not.toHaveBeenCalled();
@@ -1693,6 +1726,11 @@ describe('top bar and display controls', () => {
 
     rangeLabel.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, button: 0 }));
     expect(onColormapRangeReset).toHaveBeenCalledTimes(1);
+    expect(rangeMode.textContent).toBe('Manual');
+    rangeReset.click();
+    expect(onColormapRangeReset).toHaveBeenCalledTimes(2);
+    ui.setColormapRange({ min: 0, max: 1 }, { min: 0, max: 1 }, true, false);
+    expect(rangeMode.textContent).toBe('Auto');
   });
 
   it('compacts displayed colormap range values to the input width', () => {
@@ -1744,7 +1782,7 @@ describe('roi inspector', () => {
     new ViewerUi(createUiCallbacks());
 
     expect((document.getElementById('roi-empty-state') as HTMLElement).textContent).toContain(
-      'Shift-drag in Image viewer to create ROI.'
+      'Use Measure ROI or Shift-drag.'
     );
     expect((document.getElementById('roi-details') as HTMLElement).classList.contains('hidden')).toBe(true);
     expect((document.getElementById('clear-roi-button') as HTMLButtonElement).disabled).toBe(true);
@@ -2396,7 +2434,7 @@ describe('image stats inspector', () => {
     expect(button.classList.contains('has-invalid-values')).toBe(false);
   });
 
-  it('places Image Stats after View and renders the compact stats table without Metadata in the inspector', () => {
+  it('groups ROI and Image Stats before View and exposes the invalid value breakdown', () => {
     installUiFixture();
 
     const ui = new ViewerUi(createUiCallbacks());
@@ -2417,7 +2455,7 @@ describe('image stats inspector', () => {
     const panelOrder = Array.from(document.querySelectorAll('.readout-block')).map((section) => section.id);
     expect(panelOrder.indexOf('roi-panel')).toBeLessThan(panelOrder.indexOf('image-stats-panel'));
     expect(panelOrder.indexOf('viewer-state-panel')).toBeGreaterThan(panelOrder.indexOf('roi-panel'));
-    expect(panelOrder.indexOf('viewer-state-panel')).toBeLessThan(panelOrder.indexOf('image-stats-panel'));
+    expect(panelOrder.indexOf('viewer-state-panel')).toBeGreaterThan(panelOrder.indexOf('image-stats-panel'));
     expect(panelOrder).not.toContain('metadata-panel');
     expect((document.getElementById('image-stats-empty-state') as HTMLElement).classList.contains('hidden')).toBe(true);
     expect((document.getElementById('image-stats-loading-state') as HTMLElement).classList.contains('hidden')).toBe(true);
@@ -2426,10 +2464,15 @@ describe('image stats inspector', () => {
       Array.from(row.children).map((cell) => cell.textContent)
     );
     expect(rows).toEqual([
-      ['Channel', 'Min', 'Mean', 'Max', 'Finite', 'NaN', '-Inf', '+Inf', 'Invalid %'],
-      ['R', '0.100', '0.250', '0.500', '18', '1', '0', '1', '10%'],
-      ['G', 'n/a', 'n/a', 'n/a', '0', '20', '0', '0', '100%']
+      ['Channel', 'Min', 'Mean', 'Max'],
+      ['R', '0.100', '0.250', '0.500'],
+      ['G', 'n/a', 'n/a', 'n/a']
     ]);
+    const summary = document.querySelector('#image-stats-table summary')!;
+    expect(summary.textContent).toBe('20 pixels · 22 invalid values');
+    expect(summary.classList.contains('has-invalid-values')).toBe(true);
+    expect(Array.from(document.querySelectorAll('#image-stats-table dd'), cell => cell.textContent))
+      .toEqual(['18', '1', '0', '1', '10%', '0', '20', '0', '0', '100%']);
   });
 
   it('shows loading state and updates while collapsed', () => {
@@ -2466,8 +2509,8 @@ describe('image stats inspector', () => {
         Array.from(row.children).map((cell) => cell.textContent)
       )
     ).toEqual([
-      ['Channel', 'Min', 'Mean', 'Max', 'Finite', 'NaN', '-Inf', '+Inf', 'Invalid %'],
-      ['Mono', '1.00', '1.00', '1.00', '1', '0', '0', '0', '0%']
+      ['Channel', 'Min', 'Mean', 'Max'],
+      ['Mono', '1.00', '1.00', '1.00']
     ]);
   });
 });

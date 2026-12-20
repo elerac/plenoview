@@ -1509,33 +1509,21 @@ test('resizes desktop panel splits and persists them', async ({ page }) => {
   await expect(bottomCollapseButton).toBeHidden();
   await expect(viewer).toBeVisible();
   await expect(bottomPanel).toBeVisible();
-  await expect(inspectorPanel).toBeVisible();
+  const panels = page.getByRole('navigation', { name: 'Viewer panels' });
+  await expect(inspectorPanel).toBeHidden();
+  await expect(imagePanel).toBeHidden();
+  await panels.getByText('Inspect').click();
+  await expect(inspectorPanel).toBeInViewport();
+  await expect(bottomPanel).toBeHidden();
+  await panels.getByText('Files').click();
+  await expect(inspectorPanel).toBeHidden();
+  await expect(imagePanel).toBeInViewport();
+  await expect(viewer).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(imagePanel).toBeVisible();
-
-  const mobileOrder = await page.evaluate(() => {
-    const viewer = document.querySelector('#viewer-container');
-    const bottom = document.querySelector('#bottom-panel');
-    const panel = document.querySelector('#inspector-panel');
-    const image = document.querySelector('#image-panel');
-    if (
-      !(viewer instanceof HTMLElement) ||
-      !(bottom instanceof HTMLElement) ||
-      !(panel instanceof HTMLElement) ||
-      !(image instanceof HTMLElement)
-    ) {
-      throw new Error('Missing mobile layout elements.');
-    }
-
-    return {
-      viewerTop: viewer.getBoundingClientRect().top,
-      bottomTop: bottom.getBoundingClientRect().top,
-      panelTop: panel.getBoundingClientRect().top,
-      imageTop: image.getBoundingClientRect().top
-    };
-  });
-  expect(mobileOrder.bottomTop).toBeGreaterThan(mobileOrder.viewerTop);
-  expect(mobileOrder.panelTop).toBeGreaterThan(mobileOrder.bottomTop);
-  expect(mobileOrder.imageTop).toBeGreaterThan(mobileOrder.panelTop);
+  await expect(inspectorPanel).toBeVisible();
+  await expect(bottomPanel).toBeVisible();
+  await expect.poll(async () => (await readLayout()).bottomHeight).toBeCloseTo(afterBottomReopen.bottomHeight, 0);
 });
 
 test('keeps desktop panel heights stable after opening an image', async ({ page }) => {

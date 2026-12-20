@@ -1,0 +1,49 @@
+.viewer-actions {
+  position: absolute;
+  z-index: var(--z-screenshot-selection);
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+}
+
+.viewer-actions > button {
+  min-height: 30px;
+  padding: 4px 9px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
+
+.viewer-actions > button:hover {
+  border-color: var(--accent);
+}
+
+.screenshot-selection-controls {
+  width: max-content;
+  max-width: calc(100% - 16px);
+}
+
+@media (pointer: coarse) {
+  .viewer-actions > button,
+  .screenshot-selection-controls > button {
+    min-height: 40px;
+  }
+}
+
+#screenshot-keys {
+  display: none;
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 4px 8px;
+  border-radius: var(--control-radius);
+  font-size: var(--type-label-size);
+  background: var(--panel);
+}
+
+.screenshot-selection-overlay:has(button:focus-visible) #screenshot-keys {
+  display: block;
+}

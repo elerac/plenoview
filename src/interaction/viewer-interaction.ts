@@ -567,8 +567,9 @@ export class ViewerInteraction {
     if (state.viewerMode === '3d') {
       this.threeDAutoOrbit.setUserInteracting(true);
     }
+    const measuring = this.callbacks.isRoiMeasurementActive?.() === true;
     if (state.viewerMode === 'image') {
-      const handle = state.roi ? resolveRoiAdjustmentHandle(point, state.roi, state, viewport) : null;
+      const handle = state.roi && !measuring ? resolveRoiAdjustmentHandle(point, state.roi, state, viewport) : null;
       this.setRoiInteractionState(createRoiInteractionState({ hoverHandle: handle }));
       if (handle) {
         this.startDrag(event.pointerId, event.button);
@@ -588,7 +589,7 @@ export class ViewerInteraction {
       this.setRoiInteractionState(createRoiInteractionState());
     }
 
-    if (state.viewerMode === 'image' && event.shiftKey) {
+    if (state.viewerMode === 'image' && (event.shiftKey || measuring)) {
       const anchorPixel = resolveRoiAnchorPixel(point, state, viewport, imageSize);
       if (!anchorPixel) {
         return;

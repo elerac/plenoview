@@ -43,6 +43,7 @@ import {
   type ScreenshotSelectionHandle,
   type ScreenshotSelectionSnapGuide
 } from '../interaction/screenshot-selection';
+import { ViewerStatus } from './viewer-status';
 import { resolveElements, type Elements } from './elements';
 import { hasInvalidImageValues, setImageStats } from './image-stats-panel';
 import { setMetadata } from './metadata-panel';
@@ -494,6 +495,7 @@ export class ViewerUi implements Disposable {
   private viewerBackground: ViewerBackgroundId = DEFAULT_VIEWER_BACKGROUND_ID;
   private viewerPaneLayout: ViewerPaneLayoutState = createSinglePaneLayout();
   private viewerPaneRenderInfos: ViewerPaneRenderInfo[] = [];
+  private readonly status: ViewerStatus;
   private hasActiveChannelImage = false;
   private disposed = false;
 
@@ -762,6 +764,8 @@ export class ViewerUi implements Disposable {
     this.disposables.addDisposable(this.collapsibleSectionsController);
     this.disposables.addDisposable(this.viewerBackgroundController);
     this.disposables.addDisposable(this.themeController);
+    this.status = new ViewerStatus(this.elements, () => this.callbacks.onAutoFitImage());
+    this.disposables.addDisposable(this.status);
     this.renderViewerBackgroundOptions();
     this.clearImageBrowserPanels();
     this.setStokesDefaultSettingsOptions([], this.stokesColormapDefaults, this.stokesParameterVisibility);
@@ -788,6 +792,15 @@ export class ViewerUi implements Disposable {
     this.setChannelRecognitionRuleEditorControlsEnabled(false);
     this.renderChannelRecognitionCustomizationSummary();
     this.bindEvents();
+    this.updateImageActions();
+  }
+
+  get roiMeasurementActive(): boolean {
+    return this.status.measuring;
+  }
+
+  finishRoiMeasurement(): void {
+    this.status.finishMeasurement();
   }
 
   get viewerContainer(): HTMLElement {
@@ -877,6 +890,7 @@ export class ViewerUi implements Disposable {
     }
     this.closeViewerContextMenu();
     this.elements.openFileButton.disabled = loading;
+    this.updateImageActions();
     this.elements.openFolderButton.disabled = loading;
     for (const galleryItem of this.getGalleryMenuItemButtons()) {
       galleryItem.disabled = loading;
@@ -1162,6 +1176,7 @@ export class ViewerUi implements Disposable {
       this.clearViewerKeyboardNavigationInput();
     }
     this.viewerMode = mode;
+    this.status.updateActions(mode, !!this.activeSessionId && !this.isViewerLoadBlocked);
     this.elements.imageViewerMenuItem.setAttribute('aria-checked', mode === 'image' ? 'true' : 'false');
     this.elements.panoramaViewerMenuItem.classList.toggle('is-active', mode === 'panorama');
     this.elements.panoramaViewerMenuItem.setAttribute('aria-current', mode === 'panorama' ? 'true' : 'false');
@@ -1419,6 +1434,10 @@ export class ViewerUi implements Disposable {
       this.pendingExportDialog = null;
     }
     this.activeSessionId = activeId;
+    this.updateImageActions();
+    const file = items.find(item => item.id === activeId)?.label ?? '';
+    this.elements.statusFile.textContent = file;
+    this.elements.statusFile.title = file;
     this.openedImageCount = items.length;
     this.openedImagesPanel.setOpenedImageOptions(items, activeId);
     this.colormapPanel.setOpenedImageCount(this.openedImagesPanel.getOpenedImageCount());
@@ -1647,6 +1666,7 @@ export class ViewerUi implements Disposable {
     this.channelThumbnailItems = [];
     this.currentChannelSelection = null;
     this.channelStackScopeKey = 'default';
+    this.status.setSelection('', 0, null);
     this.channelThumbnailStrip.clearForNoImage();
     this.globalKeyboardController.normalizeVerticalNavigationTarget();
   }
@@ -1827,6 +1847,11 @@ export class ViewerUi implements Disposable {
     }
 
     if (this.hasActiveChannelImage) {
+      this.status.setSelection(
+        selectedItem?.label ?? '',
+        this.rgbGroupChannelNames.length,
+        this.callbacks.getScreenshotSelectionContext().imageSize
+      );
       this.channelThumbnailStrip.setChannelViewItems(visibleItems, selectedValue);
     } else {
       this.channelThumbnailStrip.clearForNoImage();
@@ -1903,6 +1928,7 @@ export class ViewerUi implements Disposable {
       return;
     }
 
+    this.status.setView(readout);
     this.viewerStatePanel.setReadout(readout);
   }
 
@@ -2843,6 +2869,14 @@ export class ViewerUi implements Disposable {
     return isSingleViewerPaneLayout(this.viewerPaneLayout);
   }
 
+  private updateImageActions(): void {
+    this.elements.viewerWelcome.hidden = this.activeSessionId !== null || this.isLoading || this.isViewerLoadBlocked;
+    const resetDisabled = this.activeSessionId === null || this.isViewerLoadBlocked;
+    this.status.updateActions(this.viewerMode, !resetDisabled);
+    this.elements.displayResetButton.disabled = resetDisabled;
+    this.elements.viewerStateResetButton.disabled = resetDisabled;
+  }
+
   private updateFileMenuItemsDisabled(): void {
     if (this.disposed) {
       return;
@@ -3017,6 +3051,12 @@ export class ViewerUi implements Disposable {
     this.disposables.addEventListener(this.elements.viewerContainer, 'contextmenu', this.onViewerContextMenu);
     this.disposables.addEventListener(this.elements.viewerContextMenu, 'click', this.onViewerContextCopyImageClick);
 
+    this.disposables.addEventListener(this.elements.viewerOpenFile, 'click', () => {
+      this.elements.openFileButton.click();
+    });
+    this.disposables.addEventListener(this.elements.viewerOpenSample, 'click', () => {
+      this.callbacks.onGalleryImageSelected('cbox-rgb');
+    });
     this.disposables.addEventListener(this.elements.openFileButton, 'click', () => {
       this.topMenuController.closeAll();
       this.callbacks.onOpenFileClick();
@@ -3634,25 +3674,27 @@ export class ViewerUi implements Disposable {
   }
 
   private bindResetDisplayHeading(heading: HTMLHeadingElement): void {
-    this.bindResettableHeading(heading, 'Double-click to reset display', () => {
+    this.bindResettableHeading(heading, this.elements.displayResetButton, 'Double-click to reset display', () => {
       this.callbacks.onResetView();
     });
   }
 
   private bindResetViewerStateHeading(heading: HTMLHeadingElement): void {
-    this.bindResettableHeading(heading, 'Double-click to reset view', () => {
+    this.bindResettableHeading(heading, this.elements.viewerStateResetButton, 'Double-click to reset view', () => {
       this.callbacks.onViewerStateReset();
     });
   }
 
   private bindResettableHeading(
     heading: HTMLHeadingElement,
+    button: HTMLButtonElement,
     title: string,
     reset: () => void
   ): void {
     heading.classList.add('resettable-control-label');
     heading.title = title;
     heading.setAttribute('aria-disabled', 'false');
+    this.disposables.addEventListener(button, 'click', reset);
     this.disposables.addEventListener(heading, 'dblclick', () => {
       if (heading.getAttribute('aria-disabled') === 'true') {
         return;

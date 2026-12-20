@@ -56,6 +56,8 @@ export interface ScreenshotSelectionInteractionState {
 
 export interface ViewerRuntimeUi extends Disposable {
   readonly probeEnabled?: boolean;
+  readonly roiMeasurementActive?: boolean;
+  finishRoiMeasurement?(): void;
   readonly viewerContainer: HTMLElement;
   readonly glCanvas: HTMLCanvasElement;
   readonly overlayCanvas: HTMLCanvasElement;

@@ -62,6 +62,7 @@ export interface InteractionCallbacks {
   onHoverPixel: (pixel: ImagePixel | null) => void;
   onToggleLockPixel: (pixel: ImagePixel | null) => void;
   isProbeEnabled?: () => boolean;
+  isRoiMeasurementActive?: () => boolean;
   onDraftRoi: (roi: ViewerState['draftRoi']) => void;
   onCommitRoi: (roi: ViewerState['roi']) => void;
   onRoiInteractionState?: (state: ViewerRoiInteractionState) => void;
