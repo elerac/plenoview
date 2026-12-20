@@ -13,7 +13,7 @@ import { selectActiveSession } from '../app/viewer-app-selectors';
 import { LoadQueueService, type LoadQueueOptions, type LoadQueuePriority } from '../services/load-queue';
 import type { DecodeAdmissionState, DecodeBytesOptions } from '../exr-decode-context';
 import type { DecodeMemoryReservationReason } from '../memory/memory-manager';
-import { buildSessionDisplayName, normalizeSessionDisplayName } from '../session-state';
+import { buildSessionDisplayName, collectSessionDisplayNames, normalizeSessionDisplayName } from '../session-state';
 import {
   DEFAULT_FOLDER_LOAD_LIMITS,
   createFolderLoadAdmission,
@@ -186,6 +186,7 @@ type LoadResult =
   | { status: 'failed'; error: unknown };
 
 interface OrderedLoadGroup {
+  initialActiveSessionId: string | null;
   priority: LoadQueuePriority;
   pendingIds: Set<string>;
   ready: Map<number, {
@@ -253,7 +254,7 @@ export class SessionController implements Disposable {
       return Promise.resolve();
     }
 
-    this.cancelBackgroundLoads('Foreground load superseded background work.');
+    this.cancelBackgroundReloads();
     return this.enqueueOrderedLoads(files.map((file) => ({ file })), {
       priority: 'foreground',
       category: LOAD_CATEGORY_OPEN_FILES,
@@ -273,7 +274,7 @@ export class SessionController implements Disposable {
       return Promise.resolve();
     }
 
-    this.cancelBackgroundLoads('Foreground load superseded background work.');
+    this.cancelBackgroundReloads();
     return this.resolvePathEntries(
       (signal) => this.pathFileProvider!.resolveExrPaths(paths, signal),
       true,
@@ -315,7 +316,7 @@ export class SessionController implements Disposable {
     if (this.disposed || entries.length === 0) {
       return Promise.resolve();
     }
-    this.cancelBackgroundLoads('Foreground load superseded background work.');
+    this.cancelBackgroundReloads();
     return this.loadPathEntries(entries, {
       priority: options.priority ?? 'foreground',
       category: options.category ?? LOAD_CATEGORY_OPEN_FILES,
@@ -410,7 +411,7 @@ export class SessionController implements Disposable {
       return Promise.resolve();
     }
 
-    this.cancelBackgroundLoads('Foreground load superseded background work.');
+    this.cancelBackgroundReloads();
     return this.enqueueLoadTask(async (signal) => {
       this.throwIfStopped(signal);
       await this.loadGalleryImage(galleryId, signal, {
@@ -427,7 +428,7 @@ export class SessionController implements Disposable {
       return Promise.resolve();
     }
 
-    this.cancelBackgroundLoads('Foreground load superseded background work.');
+    this.cancelBackgroundReloads();
     return this.enqueueLoadTask(async (signal) => {
       this.throwIfStopped(signal);
       await this.loadUrlImage(url, {
@@ -446,7 +447,7 @@ export class SessionController implements Disposable {
       return Promise.resolve();
     }
 
-    this.cancelBackgroundLoads('Foreground load superseded background work.');
+    this.cancelBackgroundReloads();
     return this.enqueueLoadTask(async (signal) => {
       this.throwIfStopped(signal);
       const error = await this.reloadSessionByIdInternal(sessionId, signal, 'reload-cold-session');
@@ -700,6 +701,7 @@ export class SessionController implements Disposable {
   ): Promise<void> {
     const reservations = this.reservePendingLoads(inputs, options.displayName);
     const group: OrderedLoadGroup = {
+      initialActiveSessionId: this.core.getState().activeSessionId,
       priority: options.priority,
       pendingIds: new Set(reservations.map((reservation) => reservation.id)),
       ready: new Map(),
@@ -858,7 +860,9 @@ export class SessionController implements Disposable {
       if (result.status === 'loaded') {
         // sessionLoaded also removes this reservation from the viewer state.
         this.applyDecodedImage(result.decoded, reservation.filename, reservation.fileSizeBytes, reservation.source, {
-          activate: !group.activatedLoadedFile,
+          activate: !group.activatedLoadedFile && (
+            group.priority === 'foreground' || group.initialActiveSessionId === this.core.getState().activeSessionId
+          ),
           sessionId: reservation.id,
           displayName: reservation.displayNameIsCustom ? reservation.displayName : undefined
         });
@@ -929,13 +933,13 @@ export class SessionController implements Disposable {
     return false;
   }
 
-  private cancelBackgroundLoads(message: string): void {
-    this.loadQueue.cancelWhere((entry) => entry.priority === 'background', message);
-    for (const group of this.pendingGroups) {
-      if (group.priority === 'background') {
-        this.clearPendingGroup(group);
-      }
-    }
+  private cancelBackgroundReloads(): void {
+    // A foreground open gets the next available worker. Folder imports keep
+    // their in-flight decodes, queued entries and ordered commit reservations.
+    this.loadQueue.cancelWhere(
+      (entry) => entry.category === LOAD_CATEGORY_RELOAD_ALL,
+      'Foreground load superseded background reload.'
+    );
   }
 
   private takeLoadGroupId(prefix: string): string {
@@ -947,16 +951,13 @@ export class SessionController implements Disposable {
   private reservePendingLoads(inputs: LocalLoad[], displayName?: string): PendingOpenedImageReservation[] {
     const customDisplayName = inputs.length === 1 ? normalizeSessionDisplayName(displayName) : null;
     const currentState = this.core.getState();
-    const existingFilenames = [
-      ...currentState.sessions.map((session) => session.filename),
-      ...currentState.pendingOpenedImages.map((reservation) => reservation.filename)
-    ];
+    const existingNames = collectSessionDisplayNames([...currentState.sessions, ...currentState.pendingOpenedImages]);
     return inputs.map((input) => {
       const filename = 'file' in input ? input.file.name : input.entry.filename;
       const reservation: PendingOpenedImageReservation = {
         id: this.core.issueSessionId(),
         filename,
-        displayName: customDisplayName ?? buildSessionDisplayName(filename, existingFilenames),
+        displayName: buildSessionDisplayName(customDisplayName ?? filename, existingNames),
         ...(customDisplayName ? { displayNameIsCustom: true } : {}),
         fileSizeBytes: 'file' in input ? input.file.size : input.entry.fileSizeBytes,
         source: 'file' in input
@@ -971,7 +972,7 @@ export class SessionController implements Disposable {
               ...(input.entry.relativePath ? { relativePath: input.entry.relativePath } : {})
             }
       };
-      existingFilenames.push(filename);
+      existingNames.add(reservation.displayName);
       return reservation;
     });
   }
@@ -1180,7 +1181,7 @@ export class SessionController implements Disposable {
       displayName: options.displayName,
       fileSizeBytes,
       source,
-      existingSessions: currentState.sessions,
+      existingSessions: [...currentState.sessions, ...currentState.pendingOpenedImages],
       defaultColormapId: currentState.defaultColormapId,
       viewport: this.getViewport(),
       fitInsets: this.getFitInsets(),

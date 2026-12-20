@@ -652,6 +652,34 @@ describe('session controller shim', () => {
     expect(core.getState().errorMessage).toBe('Load failed: decode failed');
   });
 
+  it('reuses only free display names after a duplicate is closed and reopened', async () => {
+    const { controller, core } = createController();
+    await controller.enqueueFiles([createFile('frame.exr'), createFile('frame.exr')]);
+    controller.closeSession(controller.getSessions()[0].id);
+    const pending = controller.enqueueFiles([createFile('frame.exr'), createFile('frame.exr')]);
+    const expected = ['frame.exr (2)', 'frame.exr', 'frame.exr (3)'];
+    expect(buildOpenedImageOptions(core.getState()).map((row) => row.label)).toEqual(expected);
+    await pending;
+    expect(controller.getSessions().map((session) => session.displayName)).toEqual(expected);
+    expect(buildOpenedImageOptions(core.getState()).map((row) => row.label)).toEqual(expected);
+  });
+
+  it('keeps pending names distinct from faster drops and manual renames', async () => {
+    const first = createDeferred<DecodedExrImage>();
+    const { controller, core } = createController({
+      maxWorkers: 2,
+      decodeBytes: async (bytes) => bytes[0] === 1 ? first.promise : createDecodedImage()
+    });
+    const folder = controller.enqueueFolderFiles([createFolderFile('folder/frame.exr', [1])]);
+    await controller.enqueueFiles([createFile('frame.exr', [2])]);
+    expect(controller.getActiveSession()?.displayName).toBe('frame.exr (2)');
+    first.resolve(createDecodedImage());
+    await folder;
+    controller.renameSessionDisplayName(controller.getSessions()[1].id, 'frame.exr (2)');
+    expect(buildOpenedImageOptions(core.getState()).map((row) => row.label))
+      .toEqual(['frame.exr (2)', 'frame.exr (3)']);
+  });
+
   it('recomputes duplicate names after an early close and skips an independently aborted decode', async () => {
     const second = createDeferred<DecodedExrImage>();
     const { controller, core } = createController({
@@ -1264,6 +1292,47 @@ describe('session controller shim', () => {
       'shots/z_last.exr'
     ]);
     expect(controller.getSessions().map((session) => session.decoded.width)).toEqual([10, 20, 30]);
+  });
+
+  it('prioritizes a new drop and completes all interrupted folder entries in order', async () => {
+    const first = createDeferred<DecodedExrImage>();
+    const order: number[] = [];
+    const { controller, core } = createController({
+      maxWorkers: 1,
+      decodeBytes: async (bytes) => {
+        order.push(bytes[0]);
+        return bytes[0] === 1 ? first.promise : createDecodedImage();
+      }
+    });
+    const folder = controller.enqueueFolderFiles([
+      createFolderFile('folder/a.exr', [1]),
+      createFolderFile('folder/b.exr', [2])
+    ]);
+    await vi.waitFor(() => expect(order).toEqual([1]));
+    const dropped = controller.enqueueFiles([createFile('extra.exr', [3])]);
+    first.resolve(createDecodedImage());
+    await Promise.all([folder, dropped]);
+
+    expect(order).toEqual([1, 3, 2]);
+    expect(controller.getSessions().map((file) => file.filename)).toEqual(['a.exr', 'extra.exr', 'b.exr']);
+    expect(controller.getActiveSession()?.filename).toBe('extra.exr');
+    expect(core.getState().pendingOpenedImages).toEqual([]);
+    expect(core.getState().isLoading).toBe(false);
+  });
+
+  it('keeps a newly dropped file active when a slow folder finishes after it', async () => {
+    const first = createDeferred<DecodedExrImage>();
+    const { controller } = createController({
+      maxWorkers: 2,
+      decodeBytes: async (bytes) => bytes[0] === 1 ? first.promise : createDecodedImage()
+    });
+    const folder = controller.enqueueFolderFiles([createFolderFile('folder/a.exr', [1])]);
+    await controller.enqueueFiles([createFile('extra.exr', [2])]);
+    expect(controller.getActiveSession()?.filename).toBe('extra.exr');
+    first.resolve(createDecodedImage());
+    await folder;
+    expect(controller.getSessions().map((file) => file.filename)).toEqual(['extra.exr', 'a.exr']);
+    expect(controller.getActiveSession()?.filename).toBe('extra.exr');
   });
 
   it('keeps recursive folder session order when parallel decodes finish out of order', async () => {

@@ -9,18 +9,28 @@ import { cloneDisplaySelection } from './display-model';
 import { cloneImageRoi } from './roi';
 import { cloneEnvironmentSphereMaterial } from './environment-sphere-material';
 import { normalizePathTracingMaxSamples } from './path-tracing-settings';
-import { ViewerSessionState } from './types';
+import type { OpenedImageSession, ViewerSessionState } from './types';
 
-export function buildSessionDisplayName(filename: string, existingFilenames: string[]): string {
-  const duplicateCount = existingFilenames.reduce((count, current) => {
-    return count + (current === filename ? 1 : 0);
-  }, 0);
-
-  if (duplicateCount === 0) {
-    return filename;
+export function collectSessionDisplayNames(
+  entries: ReadonlyArray<Pick<OpenedImageSession, 'id' | 'displayName'>>,
+  exceptId?: string
+): Set<string> {
+  const names = new Set<string>();
+  for (const entry of entries) {
+    if (entry.id !== exceptId) {
+      names.add(entry.displayName);
+    }
   }
+  return names;
+}
 
-  return `${filename} (${duplicateCount + 1})`;
+export function buildSessionDisplayName(filename: string, existingNames: ReadonlySet<string>): string {
+  const base = filename.replace(/(\.exr) \(\d+\)$/i, '$1');
+  let label = filename;
+  for (let suffix = 2; existingNames.has(label); suffix += 1) {
+    label = `${base} (${suffix})`;
+  }
+  return label;
 }
 
 export function normalizeSessionDisplayName(displayName: string | null | undefined): string | null {

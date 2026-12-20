@@ -13,6 +13,7 @@ import { resolveDisplayImageSize } from '../display-size';
 import { clampImageRoiToBounds } from '../roi';
 import {
   buildSessionDisplayName,
+  collectSessionDisplayNames,
   cloneViewerSessionState,
   normalizeSessionDisplayName
 } from '../session-state';
@@ -37,7 +38,7 @@ export interface BuildLoadedSessionArgs extends DisplaySelectionAvailabilityConf
   displayName?: string;
   fileSizeBytes: number | null;
   source: SessionSource;
-  existingSessions: OpenedImageSession[];
+  existingSessions: ReadonlyArray<Pick<OpenedImageSession, 'id' | 'displayName'>>;
   defaultColormapId: string;
   viewport: ViewportInfo;
   fitInsets?: ViewportInsets;
@@ -57,9 +58,9 @@ export function buildLoadedSession(args: BuildLoadedSessionArgs): OpenedImageSes
   const baseSession: OpenedImageSession = {
     id: args.sessionId,
     filename: args.filename,
-    displayName: customDisplayName ?? buildSessionDisplayName(
-      args.filename,
-      args.existingSessions.map((session) => session.filename)
+    displayName: buildSessionDisplayName(
+      customDisplayName ?? args.filename,
+      collectSessionDisplayNames(args.existingSessions, args.sessionId)
     ),
     ...(customDisplayName ? { displayNameIsCustom: true } : {}),
     fileSizeBytes: args.fileSizeBytes,

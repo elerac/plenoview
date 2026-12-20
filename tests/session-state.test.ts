@@ -10,9 +10,9 @@ import { createChannelRgbSelection, createViewerSessionState } from './helpers/s
 
 describe('session state', () => {
   it('builds disambiguated session labels for duplicate filenames', () => {
-    const first = buildSessionDisplayName('sample.exr', []);
-    const second = buildSessionDisplayName('sample.exr', ['sample.exr']);
-    const third = buildSessionDisplayName('sample.exr', ['sample.exr', 'other.exr', 'sample.exr']);
+    const first = buildSessionDisplayName('sample.exr', new Set());
+    const second = buildSessionDisplayName('sample.exr', new Set([first]));
+    const third = buildSessionDisplayName('sample.exr', new Set([first, 'other.exr', second]));
 
     expect(first).toBe('sample.exr');
     expect(second).toBe('sample.exr (2)');

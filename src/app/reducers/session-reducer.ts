@@ -1,4 +1,4 @@
-import { cloneViewerSessionState } from '../../session-state';
+import { buildSessionDisplayName, cloneViewerSessionState, collectSessionDisplayNames } from '../../session-state';
 import { createInteractionState } from '../../view-state';
 import { buildViewerStateForLayer } from '../../viewer-store';
 import {
@@ -153,13 +153,14 @@ export function sessionReducer(
         return state;
       }
 
+      const existingNames = collectSessionDisplayNames([...state.sessions, ...state.pendingOpenedImages], session.id);
       return {
         ...state,
         sessions: state.sessions.map((item) => {
           return item.id === intent.sessionId
             ? {
                 ...item,
-                displayName,
+                displayName: buildSessionDisplayName(displayName, existingNames),
                 displayNameIsCustom: true
               }
             : item;
