@@ -4896,7 +4896,7 @@ describe('view menu', () => {
     expect(document.activeElement).toBe(fileButton);
   });
 
-  it('focuses the settings dialog controls in settings order and restores focus on Escape', () => {
+  it('focuses the settings dialog first, tabs to Theme and restores focus on Escape', () => {
     installUiFixture();
 
     new ViewerUi(createUiCallbacks());
@@ -5008,11 +5008,17 @@ describe('view menu', () => {
       closeButton
     ]);
 
+    const onThemeFocus = vi.fn();
+    themeSelect.addEventListener('focus', onThemeFocus);
     settingsButton.focus();
     settingsButton.click();
 
     expect(settingsBackdrop.classList.contains('hidden')).toBe(false);
     expect(settingsButton.getAttribute('aria-expanded')).toBe('true');
+    expect(onThemeFocus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(settingsDialog);
+
+    settingsDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
     expect(document.activeElement).toBe(themeSelect);
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));

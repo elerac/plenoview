@@ -57,7 +57,8 @@ export class SettingsDialogController implements Disposable {
     this.open = true;
     this.elements.settingsDialogBackdrop.classList.remove('hidden');
     this.elements.settingsDialogButton.setAttribute('aria-expanded', 'true');
-    this.elements.themeSelect.focus();
+    // Focusing a select during a tap can open the native picker on mobile.
+    this.elements.settingsDialog.focus({ preventScroll: true });
   }
 
   close(restoreFocus = true): void {

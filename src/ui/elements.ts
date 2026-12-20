@@ -517,8 +517,6 @@ export type SettingsDialogElements = Pick<
   | 'settingsDialogBackdrop'
   | 'settingsDialog'
   | 'settingsDialogCloseButton'
-  | 'themeSelect'
-  | 'viewerBackgroundSelect'
 >;
 
 export type MetadataDialogElements = Pick<
