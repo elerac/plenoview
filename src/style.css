@@ -2911,10 +2911,6 @@ dialog.app-dialog--max-spp:not([open]) {
   line-height: 1.15;
 }
 
-.bottom-panel.is-collapsed .channel-thumbnail-stack-toggle {
-  display: none;
-}
-
 .image-panel p {
   margin: 0;
 }
@@ -3565,10 +3561,6 @@ dialog.app-dialog--max-spp:not([open]) {
 .channel-thumbnail-stack-toggle:disabled {
   cursor: default;
   opacity: 0.7;
-}
-
-.channel-thumbnail-stack-toggle--size-hidden {
-  display: none;
 }
 
 .channel-thumbnail-tile:hover:not(:disabled),

@@ -6,7 +6,7 @@ import {
   installIdleCallbackController
 } from './helpers/idle-callbacks';
 import { buildLandscapeRgbExr, buildPortraitRgbExr } from './helpers/exr-fixtures';
-import { clickChannelStackToggle, setExposureValue } from './helpers/viewer';
+import { clickChannelStackToggle, dragBy, getChannelStackToggle, setExposureValue } from './helpers/viewer';
 
 test('defers opened-file thumbnails until idle time after first render @smoke', async ({ page }) => {
   await installIdleCallbackController(page);
@@ -150,6 +150,31 @@ test('keeps bottom-panel channel thumbnail frames stable across image selection 
   await thumbnailTiles.nth(2).click();
   await expect(thumbnailTiles.nth(2)).toHaveAttribute('aria-selected', 'true');
   expectPreviewRectsStable(await readPreviewRects(), expandedPreviewRects);
+});
+
+test('keeps channel counts in the top left of small and full-size thumbnail tiles', async ({ page }) => {
+  await gotoViewerApp(page);
+  await openGalleryCbox(page);
+  const divider = page.locator('#bottom-panel-resizer');
+  const expectOverlay = async (value: string) => {
+    const toggle = getChannelStackToggle(page, value);
+    await expect(toggle).toBeVisible();
+    const badge = (await toggle.boundingBox())!;
+    const tile = (await toggle.locator('..').locator('.channel-thumbnail-tile').boundingBox())!;
+    expect(badge.x - tile.x).toBeLessThanOrEqual(8);
+    expect(badge.y - tile.y).toBeLessThanOrEqual(8);
+    expect(badge.x + badge.width).toBeLessThanOrEqual(tile.x + tile.width);
+    expect(badge.y + badge.height).toBeLessThan(tile.y + tile.height / 2);
+  };
+  await expectOverlay('group:');
+  await dragBy(page, divider, 0, 160);
+  await expectOverlay('group:');
+  await clickChannelStackToggle(page, 'group:');
+  for (const value of ['channel:R', 'channel:G', 'channel:B']) await expectOverlay(value);
+  await dragBy(page, divider, 0, -90);
+  await expectOverlay('channel:R');
+  await clickChannelStackToggle(page, 'channel:R');
+  await expectOverlay('group:');
 });
 
 test('shows readable channel thumbnail previews on mobile with saved desktop bottom collapse', async ({ page }) => {

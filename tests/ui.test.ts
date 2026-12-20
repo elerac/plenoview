@@ -10613,7 +10613,7 @@ describe('channel thumbnail strip', () => {
     expect(focusSpy.mock.calls.some((args) => args[0]?.preventScroll === true)).toBe(true);
   });
 
-  it('hides stack badges when the measured badge is larger than 75% of the measured thumbnail image', () => {
+  it('keeps stack buttons operable when preview images shrink', () => {
     installUiFixture();
     mockDesktopLayoutGeometry();
 
@@ -10631,26 +10631,13 @@ describe('channel thumbnail strip', () => {
     }, channelThumbnailItems);
 
     const toggle = getChannelStackToggleForValue('spectralRgb:');
-    mockChannelThumbnailStripGeometry({ stripHeight: 120, tileHeight: 106, labelHeight: 16 });
-    mockChannelStackBadgeGeometry('spectralRgb:', {
-      imageSize: 28,
-      badgeWidth: 22,
-      badgeHeight: 16
-    });
+    mockChannelThumbnailStripGeometry({ stripHeight: 70, tileHeight: 56, labelHeight: 16 });
     triggerResizeObserversForElement(strip);
 
-    expect(toggle.classList.contains('channel-thumbnail-stack-toggle--size-hidden')).toBe(true);
-    expect(toggle.getAttribute('aria-hidden')).toBe('true');
-
-    mockChannelStackBadgeGeometry('spectralRgb:', {
-      imageSize: 80,
-      badgeWidth: 22,
-      badgeHeight: 16
-    });
-    triggerResizeObserversForElement(strip);
-
-    expect(toggle.classList.contains('channel-thumbnail-stack-toggle--size-hidden')).toBe(false);
     expect(toggle.getAttribute('aria-hidden')).toBe('false');
+    expect(toggle.tabIndex).toBe(0);
+    toggle.click();
+    expect(getChannelStackToggleForValue('channel:410nm').getAttribute('aria-expanded')).toBe('true');
   });
 
   it('uses stack badges to expand and collapse spectral Stokes RGB thumbnails', () => {
@@ -12646,44 +12633,6 @@ function mockChannelThumbnailStripGeometry(
   });
 
   return tiles;
-}
-
-function mockChannelStackBadgeGeometry(
-  value: string,
-  args: {
-    imageSize: number;
-    badgeWidth: number;
-    badgeHeight: number;
-  }
-): void {
-  const tile = document.querySelector<HTMLButtonElement>(
-    `#channel-thumbnail-strip .channel-thumbnail-tile[data-channel-value="${value}"]`
-  );
-  const preview = tile?.querySelector<HTMLElement>('.channel-thumbnail-tile-preview');
-  const image = preview?.firstElementChild;
-  const toggle = tile?.parentElement?.querySelector<HTMLButtonElement>('.channel-thumbnail-stack-toggle');
-  if (!tile || !preview || !(image instanceof HTMLElement) || !toggle) {
-    throw new Error(`Unable to mock stack badge geometry for ${value}`);
-  }
-
-  mockDomRect(preview, {
-    top: 0,
-    bottom: args.imageSize,
-    height: args.imageSize,
-    width: args.imageSize
-  });
-  mockDomRect(image, {
-    top: 0,
-    bottom: args.imageSize,
-    height: args.imageSize,
-    width: args.imageSize
-  });
-  mockDomRect(toggle, {
-    top: 0,
-    bottom: args.badgeHeight,
-    height: args.badgeHeight,
-    width: args.badgeWidth
-  });
 }
 
 function createPointerTestEvent(

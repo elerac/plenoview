@@ -119,6 +119,11 @@ test('shows compact channel selection in the embed bottom panel', async ({ page 
   await expect(page.locator('.embed-probe')).toBeHidden();
   await expect(page.locator('.embed-channel-panel')).toBeVisible();
   await expect(page.locator('.embed-channel-panel [role="option"]').first()).toBeVisible();
+  const channels = page.locator('.embed-channel-panel');
+  await channels.getByRole('button', { name: 'Expand RGB (3 channels)' }).click();
+  await expect(channels.getByRole('option')).toHaveCount(3);
+  await channels.getByRole('button', { name: /Collapse group/ }).first().press('Enter');
+  await expect(channels.getByRole('option')).toHaveCount(1);
   await expectProbeOverlayCanvasTransparent(page);
 
   const viewer = page.locator('#viewer-container');

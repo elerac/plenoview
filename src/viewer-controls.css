@@ -1,0 +1,180 @@
+/* The welcome actions live below the drop and loading overlays. */
+.viewer-welcome {
+  position: absolute;
+  z-index: var(--z-viewer-overlay);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 18px 22px;
+  background: var(--popover-surface);
+  border: 1px dashed var(--control-border);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.viewer-welcome[hidden],
+.viewer-container:has(.drop-overlay:not(.hidden)) .viewer-welcome {
+  display: none;
+}
+
+.viewer-welcome p {
+  margin: 0;
+  font-size: var(--type-dialog-size);
+  font-weight: 500;
+}
+
+.viewer-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.viewer-welcome-actions button {
+  padding: 6px 14px;
+  min-height: var(--control-height-dialog);
+  cursor: pointer;
+}
+
+#viewer-open-file {
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+#viewer-open-file:hover {
+  background: color-mix(in srgb, var(--accent) 85%, white);
+}
+
+.readout-block-header:has(.inspector-reset) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.inspector-reset {
+  padding: 2px 7px;
+  min-height: 24px;
+  font-size: var(--type-label-size);
+  line-height: var(--type-label-line-height);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.inspector-reset:hover:enabled {
+  color: var(--text);
+  background: var(--control-surface);
+}
+
+.inspector-reset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.inspector-mode {
+  margin-right: auto;
+  font-size: var(--type-label-size);
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+.channel-thumbnail-tile-wrapper {
+  flex: 0 0 auto;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.channel-thumbnail-tile {
+  width: max-content;
+  min-width: var(--channel-thumbnail-tile-width);
+  grid-template-columns: auto;
+  justify-items: center;
+}
+
+.channel-thumbnail-tile-label {
+  max-width: max(10rem, var(--channel-thumbnail-label-max-width, 0px));
+}
+
+.channel-thumbnail-stack-toggle:not(.hidden) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.channel-thumbnail-stack-toggle::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.channel-thumbnail-stack-toggle[aria-expanded="true"]::before {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.bottom-panel.is-collapsed .channel-thumbnail-stack-toggle {
+  position: static;
+  box-shadow: none;
+}
+
+.channel-thumbnail-stack-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .viewer-welcome-actions button {
+    min-height: 44px;
+  }
+
+  .inspector-reset,
+  .channel-thumbnail-stack-toggle:not(.hidden) {
+    min-height: 30px;
+    padding-inline: 9px;
+  }
+
+  .bottom-panel.is-collapsed .channel-thumbnail-stack-toggle:not(.hidden) {
+    min-height: 24px;
+  }
+}
+
+/* Keep the disclosure anchored to the tile as the preview shrinks. */
+.bottom-panel:not(.is-collapsed) .channel-thumbnail-strip {
+  container: channel-strip / size;
+}
+
+@container channel-strip (max-height: 84px) {
+  .channel-thumbnail-tile {
+    min-width: max(46px, var(--channel-thumbnail-tile-width, 0px));
+    padding-block: 2px;
+    row-gap: 2px;
+  }
+
+  .channel-thumbnail-stack-toggle:not(.hidden) {
+    top: 2px;
+    left: 2px;
+    gap: 3px;
+    min-width: 20px;
+    min-height: 18px;
+    height: 18px;
+    padding-inline: 3px;
+    font-size: 10px;
+    border-radius: 4px;
+  }
+
+  .channel-thumbnail-stack-toggle::before {
+    width: 4px;
+    height: 4px;
+  }
+}

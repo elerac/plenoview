@@ -4,6 +4,7 @@ import { DisposableBag, type Disposable } from '../lifecycle';
 import type { ChannelThumbnailStripElements } from './elements';
 import {
   createEmptyListMessage,
+  createViewerDropIndicator,
   findClosestListRow,
   isFocusWithinElement,
   renderKeyedChildren
@@ -11,6 +12,8 @@ import {
 
 interface ChannelThumbnailStripCallbacks {
   onChannelViewChange: (value: string) => void;
+  resolveDropFrame?: (clientX: number, clientY: number) => HTMLElement | null;
+  onChannelDroppedToPane?: (value: string, clientX: number, clientY: number) => boolean;
   onChannelStackToggle: (stackKey: string) => void;
   onCollapsedContentAvailabilityChange: (available: boolean) => void;
 }
@@ -51,11 +54,11 @@ const DEFAULT_TILE_GAP_PX = 3.84;
 const DEFAULT_TILE_BORDER_PX = 1;
 const POINTER_CLICK_MAX_DISTANCE_PX = 8;
 const POINTER_COMMIT_SUPPRESS_CLICK_MS = 350;
-const STACK_TOGGLE_MAX_IMAGE_RATIO = 0.75;
 
 export class ChannelThumbnailStrip implements Disposable {
   private readonly disposables = new DisposableBag();
   private readonly resizeObserver: ResizeObserver;
+  private readonly setViewerDropTarget: (event: DragEvent | null) => void;
   private isLoading = false;
   private hasActiveImage = false;
   private restoreFocusAfterLoading = false;
@@ -80,6 +83,9 @@ export class ChannelThumbnailStrip implements Disposable {
     private readonly elements: ChannelThumbnailStripElements,
     private readonly callbacks: ChannelThumbnailStripCallbacks
   ) {
+    this.setViewerDropTarget = createViewerDropIndicator(
+      elements.viewerContainer, 'is-channel-thumbnail-drop-target', callbacks.resolveDropFrame
+    );
     this.disposables.addEventListener(this.elements.channelThumbnailStrip, 'click', (event) => {
       if (performance.now() < this.suppressClickUntilMs) {
         event.preventDefault();
@@ -512,7 +518,7 @@ export class ChannelThumbnailStrip implements Disposable {
 
     event.preventDefault();
     event.stopPropagation();
-    this.setViewerDropTarget(true);
+    this.setViewerDropTarget(event);
   }
 
   private handleViewerDragOver(event: DragEvent): void {
@@ -525,7 +531,7 @@ export class ChannelThumbnailStrip implements Disposable {
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = 'copy';
     }
-    this.setViewerDropTarget(true);
+    this.setViewerDropTarget(event);
   }
 
   private handleViewerDragLeave(event: DragEvent): void {
@@ -538,7 +544,7 @@ export class ChannelThumbnailStrip implements Disposable {
       return;
     }
 
-    this.setViewerDropTarget(false);
+    this.setViewerDropTarget(null);
   }
 
   private handleViewerDrop(event: DragEvent): void {
@@ -550,7 +556,9 @@ export class ChannelThumbnailStrip implements Disposable {
     event.stopPropagation();
     const value = this.channelThumbnailDragState?.value ?? '';
     this.finishChannelThumbnailDrag(true);
-    this.chooseValue(value);
+    if (!this.callbacks.onChannelDroppedToPane?.(value, event.clientX, event.clientY)) {
+      this.chooseValue(value);
+    }
   }
 
   private canAcceptChannelThumbnailDrop(event: DragEvent): boolean {
@@ -577,7 +585,7 @@ export class ChannelThumbnailStrip implements Disposable {
       }
     }
 
-    this.setViewerDropTarget(false);
+    this.setViewerDropTarget(null);
     this.applyChannelThumbnailDragState();
   }
 
@@ -591,13 +599,13 @@ export class ChannelThumbnailStrip implements Disposable {
     }
   }
 
-  private setViewerDropTarget(active: boolean): void {
-    this.elements.viewerContainer.classList.toggle('is-channel-thumbnail-drop-target', active);
-  }
-
   private handleKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       this.cancelPointerSelection();
+    }
+    if (findClosestStackToggle(event.target, this.elements.channelThumbnailStrip)) {
+      // Let the disclosure button handle Enter and Space natively.
+      return;
     }
 
     const tiles = getEnabledTiles(this.elements.channelThumbnailStrip);
@@ -1038,33 +1046,6 @@ export class ChannelThumbnailStrip implements Disposable {
       refs.preview.style.setProperty('--channel-thumbnail-preview-width', formatPixels(previewWidth));
       refs.label.style.setProperty('--channel-thumbnail-label-max-width', formatPixels(previewWidth));
     }
-
-    this.syncStackToggleVisibility();
-  }
-
-  private syncStackToggleVisibility(): void {
-    for (const tile of this.elements.channelThumbnailStrip.querySelectorAll<HTMLButtonElement>('.channel-thumbnail-tile')) {
-      const refs = tileRefs.get(tile);
-      if (!refs || !refs.stackToggle.dataset.stackKey) {
-        continue;
-      }
-
-      refs.stackToggle.classList.remove('channel-thumbnail-stack-toggle--size-hidden');
-      refs.stackToggle.setAttribute('aria-hidden', 'false');
-
-      const badgeRect = refs.stackToggle.getBoundingClientRect();
-      const imageRect = getThumbnailImageRect(refs.preview);
-      const shouldHide =
-        imageRect.width <= 0 ||
-        imageRect.height <= 0 ||
-        badgeRect.width > imageRect.width * STACK_TOGGLE_MAX_IMAGE_RATIO ||
-        badgeRect.height > imageRect.height * STACK_TOGGLE_MAX_IMAGE_RATIO;
-
-      refs.stackToggle.classList.toggle('channel-thumbnail-stack-toggle--size-hidden', shouldHide);
-      if (shouldHide) {
-        refs.stackToggle.setAttribute('aria-hidden', 'true');
-      }
-    }
   }
 }
 
@@ -1085,7 +1066,6 @@ function createChannelThumbnailTile(): HTMLElement {
   stackToggle.type = 'button';
   stackToggle.className = 'channel-thumbnail-stack-toggle hidden';
   stackToggle.setAttribute('aria-hidden', 'true');
-  stackToggle.tabIndex = -1;
 
   tile.append(preview, label);
   wrapper.append(tile, stackToggle);
@@ -1133,9 +1113,9 @@ function updateChannelThumbnailStackToggle(
   disabled: boolean
 ): void {
   const stack = item.stack;
-  stackToggle.classList.remove('channel-thumbnail-stack-toggle--size-hidden');
   if (!stack) {
     stackToggle.classList.add('hidden');
+    stackToggle.removeAttribute('title');
     stackToggle.removeAttribute('data-stack-key');
     stackToggle.removeAttribute('aria-label');
     stackToggle.removeAttribute('aria-expanded');
@@ -1152,12 +1132,10 @@ function updateChannelThumbnailStackToggle(
   stackToggle.classList.remove('hidden');
   stackToggle.dataset.stackKey = stack.key;
   stackToggle.setAttribute('aria-hidden', 'false');
-  stackToggle.setAttribute(
-    'aria-label',
-    expanded
-      ? `Collapse stack of ${stack.count} channel views`
-      : `Expand stack of ${stack.count} channel views`
-  );
+  stackToggle.title = expanded
+    ? `Collapse group (${item.label}, ${stack.index + 1} of ${stack.count})`
+    : `Expand ${item.label} (${stack.count} channels)`;
+  stackToggle.setAttribute('aria-label', stackToggle.title);
   stackToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
   stackToggle.textContent = label;
   stackToggle.disabled = disabled;
@@ -1234,18 +1212,6 @@ function isElementHovered(element: HTMLElement): boolean {
   } catch {
     return false;
   }
-}
-
-function getThumbnailImageRect(preview: HTMLElement): DOMRect {
-  const image = preview.firstElementChild;
-  if (image instanceof HTMLElement) {
-    const rect = image.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      return rect;
-    }
-  }
-
-  return preview.getBoundingClientRect();
 }
 
 function getEnabledTiles(container: HTMLElement): HTMLButtonElement[] {

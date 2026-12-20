@@ -1672,7 +1672,7 @@ export class ViewerUi implements Disposable {
     this.channelThumbnailItems = [...channelThumbnailItems];
     this.channelStackScopeKey = channelStackScopeKey;
     this.pruneExpandedChannelStackKeys();
-    this.expandChannelStackForSelection(selected);
+    this.revealChannelSelection(selected);
     this.currentChannelSelection = cloneDisplaySelection(selected);
     this.renderChannelViewControls();
   }
@@ -1788,7 +1788,7 @@ export class ViewerUi implements Disposable {
     }
   }
 
-  private expandChannelStackForSelection(selection: DisplaySelection | null): void {
+  private revealChannelSelection(selection: DisplaySelection | null): void {
     if (!selection) {
       return;
     }
@@ -1796,6 +1796,12 @@ export class ViewerUi implements Disposable {
     const itemByValue = this.getChannelThumbnailItemsByValue();
     const expandedStackKeys = new Set(this.getExpandedChannelStackKeys());
     for (const stack of this.getChannelViewStacks()) {
+      const parent = itemByValue.get(stack.parentValue);
+      if (parent && sameDisplaySelection(parent.selection, selection)) {
+        expandedStackKeys.delete(stack.key);
+        this.setExpandedChannelStackKeys(expandedStackKeys);
+        return;
+      }
       for (const childValue of stack.childValues) {
         const child = itemByValue.get(childValue);
         if (child && sameDisplaySelection(child.selection, selection)) {
