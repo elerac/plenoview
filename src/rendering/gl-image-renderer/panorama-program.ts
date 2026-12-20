@@ -73,7 +73,6 @@ export class PanoramaPrograms {
         program,
         uniforms: {
           inputTexture: getRequiredUniformLocation(this.gl, program, 'uInputTexture'),
-          sourceSize: getRequiredUniformLocation(this.gl, program, 'uSourceSize'),
           inputSize: getRequiredUniformLocation(this.gl, program, 'uInputSize'),
           inputOffsetY: getRequiredUniformLocation(this.gl, program, 'uInputOffsetY')
         }

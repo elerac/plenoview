@@ -4,7 +4,6 @@ import type { ProgramBundle } from './types';
 export interface EnvironmentReduceUniforms {
   inputTexture: WebGLUniformLocation;
   inputSize: WebGLUniformLocation;
-  sourceSize: WebGLUniformLocation;
   inputOffsetY: WebGLUniformLocation;
 }
 
@@ -72,7 +71,6 @@ export function buildEnvironmentHierarchy(
     attach(atlas);
     gl.useProgram(reduce.program);
     gl.uniform1i(reduce.uniforms.inputTexture, ENVIRONMENT_RADIANCE_TEXTURE_UNIT);
-    gl.uniform2i(reduce.uniforms.sourceSize, width, height);
     gl.bindTexture(gl.TEXTURE_2D, radiance);
     gl.uniform2i(reduce.uniforms.inputSize, width, height);
     gl.uniform1i(reduce.uniforms.inputOffsetY, -1);
@@ -88,12 +86,9 @@ export function buildEnvironmentHierarchy(
         const level = layout.levels[i];
         gl.uniform2i(reduce.uniforms.inputSize, prev.width, prev.height);
         gl.uniform1i(reduce.uniforms.inputOffsetY, prev.y);
-        // The final pass can write the dominant light beside the root, using
-        // the same scratch texture and copy. Tiny maps have no spare column.
-        const columns = i === layout.levels.length - 1 && second.width >= 2 ? 2 : level.width;
-        gl.viewport(0, 0, columns, level.height);
+        gl.viewport(0, 0, level.width, level.height);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
-        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, level.y, 0, 0, columns, level.height);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, level.y, 0, 0, level.width, level.height);
       }
     }
     return atlas;

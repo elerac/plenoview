@@ -6,7 +6,7 @@ import type { DecodedLayer } from '../src/types';
 
 const reduce = {
   program: {} as WebGLProgram,
-  uniforms: { inputTexture: {}, inputSize: {}, sourceSize: {}, inputOffsetY: {} }
+  uniforms: { inputTexture: {}, inputSize: {}, inputOffsetY: {} }
 };
 
 describe('environment radiance cache', () => {
@@ -119,14 +119,13 @@ describe('environment radiance cache', () => {
     expect(snapshot(state)).toEqual(before);
   });
 
-  it('packs a reflection guide beside the root without an extra pass or allocation', () => {
+  it('reduces the entire map to one root without an extra pass or allocation', () => {
     const { cache, gl } = createHarness();
     const result = cache.getOrCreate('source', 4096, 2048, vi.fn(), reduce);
-    expect(gl.uniform2i).toHaveBeenCalledWith(reduce.uniforms.sourceSize, 4096, 2048);
     expect(gl.createTexture).toHaveBeenCalledTimes(3); // radiance, atlas, scratch
     expect(gl.drawArrays).toHaveBeenCalledTimes(result.importanceEntryCount);
     expect(gl.copyTexSubImage2D).toHaveBeenLastCalledWith(
-      gl.TEXTURE_2D, 0, 0, result.importanceTextureSize.height - 1, 0, 0, 2, 1
+      gl.TEXTURE_2D, 0, 0, result.importanceTextureSize.height - 1, 0, 0, 1, 1
     );
   });
 

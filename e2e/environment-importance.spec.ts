@@ -20,13 +20,7 @@ DisplaySample readDisplaySample(ivec2 pixel) {
 `, shader('environment-radiance.frag')].join('\n');
 const sample = [...common, shader('panorama-projection'), shader('panorama-lighting'),
   shader('panorama-polarization'), shader('panorama-path-tracing'), `
-uniform bool uReadGuide;
 void main() {
-  if (uReadGuide) {
-    vec4 g = sphereReflectionGuide();
-    outColor = g.w > 0.0 ? vec4(vec2(panoramaDirectionToPixel(g.xyz)), length(g.xyz), g.w) : vec4(0.0);
-    return;
-  }
   uint state = initializePathTracingRandomState(ivec2(gl_FragCoord.xy), 0);
   vec3 direction;
   float pdf;
@@ -112,15 +106,13 @@ test('RGB hierarchy samples sub-cell HDR lights and matches the MIS density on o
       const scratch = texture(layout.width, layout.levels[0].height), atlas = texture(layout.width, layout.height);
       gl.useProgram(reducing);
       gl.bindTexture(gl.TEXTURE_2D, radiance);
-      gl.uniform2i(gl.getUniformLocation(reducing, 'uSourceSize'), width, height);
       let input = { width, height, y: -1 };
       for (const level of layout.levels) {
         gl.uniform2i(gl.getUniformLocation(reducing, 'uInputSize'), input.width, input.height);
         gl.uniform1i(gl.getUniformLocation(reducing, 'uInputOffsetY'), input.y);
-        const columns = level === layout.levels.at(-1) && width > 8 ? 2 : level.width;
-        draw(scratch, columns, level.height);
+        draw(scratch, level.width, level.height);
         gl.bindTexture(gl.TEXTURE_2D, atlas);
-        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, level.y, 0, 0, columns, level.height);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, level.y, 0, 0, level.width, level.height);
         input = level;
       }
 
@@ -135,12 +127,6 @@ test('RGB hierarchy samples sub-cell HDR lights and matches the MIS density on o
       gl.uniform2i(uniform('uEnvironmentImportanceTextureSize'), layout.width, layout.height);
       gl.uniform2i(uniform('uEnvironmentImportanceGridSize'), width, height);
       gl.uniform1i(uniform('uEnvironmentImportanceEntryCount'), layout.levels.length);
-      gl.uniform1i(uniform('uEnvironmentSphereRoughSilver'), 1);
-      gl.uniform1i(uniform('uReadGuide'), 1);
-      draw(target, 1, 1);
-      const guide = new Float32Array(4);
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, guide);
-      gl.uniform1i(uniform('uReadGuide'), 0);
       draw(target, size, size);
       const pixels = new Float32Array(count * 4);
       gl.readPixels(0, 0, size, size, gl.RGBA, gl.FLOAT, pixels);
@@ -158,28 +144,19 @@ test('RGB hierarchy samples sub-cell HDR lights and matches the MIS density on o
           }
         }
       }
-      return { name, hits, areas, sphere, mismatch: mismatch / count, guide: Array.from(guide) };
+      return { name, hits, areas, sphere, mismatch: mismatch / count };
     });
   }, {
     bake, reduce: shader('environment-reduce.frag'), sample,
     environments: environments.map(e => ({ ...e, layout: environmentHierarchyLayout(e.width, e.height) }))
   });
 
-  for (const { name, hits, areas, sphere, mismatch, guide } of results) {
+  for (const { name, hits, areas, sphere, mismatch } of results) {
     // For any sampled set A, E[1_A / p] equals its solid angle.
     expect(Math.abs(sphere / (4 * Math.PI) - 1), name).toBeLessThan(0.06);
     expect(mismatch, name).toBeLessThan(0.005);
-    if (name === 'black' || name === 'uniform') {
-      expect(guide[3]).toBe(0);
-      continue;
-    }
+    if (name === 'black' || name === 'uniform') continue;
     const image = environments.find(e => e.name === name)!;
-    expect(guide[3], name).toBeGreaterThan(0);
-    expect(guide[2], name).toBeCloseTo(1, 4);
-    // The guide is the center of a high-energy 2x2 block, not an offset
-    // into a padded level or a direction on a different cubemap face.
-    expect([0, 2].some(i => Math.abs(guide[0] - image.lights[i]) <= 1 &&
-      Math.abs(guide[1] - image.lights[i + 1]) <= 1), name).toBe(true);
     const omega = [0, 2].map(i => solidAngle(image, image.lights[i], image.lights[i + 1]));
     const extra = [0.2126, 0.7152].map((y, i) => (16384 * y - 1) * omega[i]);
     const total = 4 * Math.PI + extra[0] + extra[1];

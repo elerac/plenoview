@@ -401,36 +401,28 @@ float evaluatePathTracingRoughPlasticPdf(
     (1.0 - specularProbability) * diffusePdf;
 }
 
-// A deterministic proposal at the receiver. Its construction must not
-// depend on the random environment sample used by NEE at this vertex.
+// Sample the last two edges together: receiver -> silver -> environment.
+// The environment direction is part of the path, so no sum over emitters
+// or precomputed list of peaks is required.
+const float SPHERE_PATH_PROBABILITY = 0.125;
+
 struct SphereProposal {
   vec3 axis;
   vec3 tangent;
   vec2 width;
-  float probability;
+  bool valid;
 };
 
 const SphereProposal NO_SPHERE_PROPOSAL = SphereProposal(
-  vec3(0.0), vec3(0.0), vec2(1.0), 0.0);
+  vec3(0.0), vec3(0.0), vec2(1.0), false);
 
-vec4 sphereReflectionGuide() {
-  if (uEnvironmentPolarized || !(uEnvironmentSphereRoughSilver || uEnvironmentSphereSmoothSilver) ||
-      uEnvironmentImportanceEntryCount <= 1 || uEnvironmentImportanceGridSize.x <= 8) return vec4(0.0);
-  vec4 guide = rgbImportanceNode(ivec2(1, 0), uEnvironmentImportanceEntryCount - 1);
-  if (usesCubemapCrossProjection() && guide.w > 0.0) {
-    guide.xyz = cubemapImportanceDirection(int(guide.z), guide.xy);
-  }
-  return guide;
-}
-
-SphereProposal sphereReflectionProposal(vec3 origin, vec3 normal, vec4 guide) {
-  if (!(guide.w > 0.0)) return NO_SPHERE_PROPOSAL;
+SphereProposal sphereReflectionProposal(vec3 origin, vec3 lightDirection) {
   vec3 offset = origin - ENVIRONMENT_SPHERE_CENTER;
   float invDistance = inversesqrt(max(dot(offset, offset), 1.0e-12));
   float k = ENVIRONMENT_SPHERE_RADIUS * invDistance;
   if (k >= 1.0) return NO_SPHERE_PROPOSAL;
   vec3 u = offset * invDistance;
-  float a = clamp(dot(u, guide.xyz), -1.0, 1.0);
+  float a = clamp(dot(u, lightDirection), -1.0, 1.0);
   float w = 1.0 - k * k;
   float horizon = sqrt(w);
   if (a <= -horizon) return NO_SPHERE_PROPOSAL; // Light behind the silhouette.
@@ -439,32 +431,27 @@ SphereProposal sphereReflectionProposal(vec3 origin, vec3 normal, vec4 guide) {
   // law a = k*mu + l*(2*mu^2-1), where l is the receiver-to-hit distance
   // divided by the center distance. Solve for mu without inverse trig.
   // Interpolate between the two exact endpoints (grazing and normal
-  // incidence), then use three Newton steps with one division each.
+  // incidence), then use four Newton steps with one division each.
   float mu = (a + horizon) / (1.0 + horizon);
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     float g = sqrt(w + k * k * mu * mu);
     float l = g - k * mu;
     float h = 2.0 * mu * mu - 1.0;
     float residual = k * mu + l * h - a;
     mu = clamp(mu - g * residual / (k * g + l * (4.0 * mu * g - k * h)), 0.0, 1.0);
   }
-  vec3 axis = normalize(k * guide.xyz - 2.0 * mu * u);
-  if (dot(normal, axis) <= 0.0) return NO_SPHERE_PROPOSAL;
-  vec3 side = cross(axis, guide.xyz);
+  vec3 axis = normalize(k * lightDirection - 2.0 * mu * u);
+  if (!uEnvironmentSphereRoughSilver) return SphereProposal(axis, vec3(0.0), vec2(0.0), true);
+  vec3 side = cross(axis, lightDirection);
   vec3 tangent = dot(side, side) > 1.0e-10
     ? normalize(cross(side, axis)) : mitsubaStokesBasis(axis);
 
-  // Linearize the change of the half-vector relative to the sphere
-  // normal, in and perpendicular to the plane of incidence. Include the
-  // light's angular radius. Approximation here only changes efficiency:
-  // both strategies evaluate the actual, normalized directional PDF.
-  float distanceInRadii = w / (k * (sqrt(w + k * k * mu * mu) + k * mu));
-  float roughness = uEnvironmentSphereRoughSilver ? uEnvironmentSphereAlpha : 0.0;
-  vec2 spread = 2.0 * roughness * vec2(mu, mu) + guide.w * vec2(mu, 1.0);
-  vec2 width = spread / (2.0 * distanceInRadii * vec2(1.0, mu) + vec2(mu, 1.0));
-  // A small fixed share keeps the BSDF strategy well represented even
-  // for occluded highlights. Never truncate the actual reflection lobe.
-  return SphereProposal(axis, tangent, max(width, vec2(1.0e-4)), 0.05);
+  // The sampled emitter direction is known exactly. Only the microfacet
+  // spread needs to be projected onto the two principal directions.
+  float r = w / (k * (sqrt(w + k * k * mu * mu) + k * mu));
+  vec2 width = 2.0 * max(uEnvironmentSphereAlpha, 1.0e-4) * mu /
+    (2.0 * r * vec2(1.0, mu) + vec2(mu, 1.0));
+  return SphereProposal(axis, tangent, max(width, vec2(1.0e-6)), true);
 }
 
 // Project a two-dimensional elliptical GGX slope onto the unit sphere.
@@ -487,17 +474,11 @@ float sphereProposalPdf(SphereProposal proposal, vec3 direction) {
   return z / (PI * proposal.width.x * proposal.width.y * d * d);
 }
 
-float continuationPdf(SphereProposal proposal, vec3 direction, float bsdfPdf) {
-  if (proposal.probability == 0.0) return bsdfPdf;
-  return mix(bsdfPdf, sphereProposalPdf(proposal, direction), proposal.probability);
-}
-
 bool samplePathTracingRoughPlastic(
   vec3 normal,
   vec3 viewDirection,
   vec3 diffuseReflectance,
   float materialAlpha,
-  SphereProposal proposal,
   inout uint randomState,
   out vec3 lightDirection,
   out vec3 pathWeight,
@@ -525,18 +506,13 @@ bool samplePathTracingRoughPlastic(
     alpha,
     diffuseReflectance
   );
-  // Single-sample balance MIS. Reuse the existing lobe selector and two
-  // direction variates, with one continuation ray for all three lobes.
-  float selector = nextPathTracingRandom(randomState);
-  if (selector < specularProbability * (1.0 - proposal.probability)) {
+  if (nextPathTracingRandom(randomState) < specularProbability) {
     vec3 microfacetNormal = sampleMitsubaVisibleMicrofacet(
       normal, viewDirection, alpha, nextPathTracingRandom2(randomState));
     if (dot(viewDirection, microfacetNormal) <= 0.0) {
       return false;
     }
     lightDirection = reflect(-viewDirection, microfacetNormal);
-  } else if (proposal.probability > 0.0 && selector >= 1.0 - proposal.probability) {
-    lightDirection = sampleSphereProposal(proposal, nextPathTracingRandom2(randomState));
   } else {
     lightDirection = roughPlasticLocalToWorld(
       sampleCosineHemisphere(nextPathTracingRandom2(randomState)),
@@ -559,7 +535,6 @@ bool samplePathTracingRoughPlastic(
     alpha,
     diffuseReflectance
   );
-  sampledPdf = continuationPdf(proposal, lightDirection, sampledPdf);
   if (!(sampledPdf > 0.0) || !isFiniteValue(sampledPdf)) {
     return false;
   }
@@ -753,7 +728,6 @@ RgbMueller evaluatePolarizedSurfaceBsdf(
 
 bool samplePolarizedSurfaceBsdf(
   vec3 normal, vec3 viewDirection, vec3 albedo, float materialAlpha, int surfaceType,
-  SphereProposal proposal,
   inout uint randomState, out vec3 lightDirection, out RgbMueller weight,
   out float samplingPdf, out bool delta
 ) {
@@ -768,7 +742,7 @@ bool samplePolarizedSurfaceBsdf(
     }
     vec3 scalarWeight = vec3(0.0);
     bool valid = samplePathTracingRoughPlastic(normal, viewDirection, albedo,
-      materialAlpha, proposal, randomState, lightDirection, scalarWeight, samplingPdf);
+      materialAlpha, randomState, lightDirection, scalarWeight, samplingPdf);
     weight = depolarizingMueller(scalarWeight);
     return valid;
   }
@@ -791,6 +765,76 @@ bool samplePolarizedSurfaceBsdf(
   return samplingPdf > 0.0 && isFiniteValue(samplingPdf);
 }
 
+// The two angular magnifications of a convex mirror are 1+2r/mu
+// and 1+2r*mu. Use d(omega_receiver)/d(omega_light) for the delta case.
+float sphereReflectionJacobianInverse(float distanceInRadii, float mu) {
+  float d = 2.0 * distanceInRadii;
+  return mu / ((mu + d) * (1.0 + d * mu));
+}
+
+// Rough silver uses the product solid-angle measure dw dL. The three
+// strategies are joint sampling, BSDF followed by NEE, and BSDF twice.
+// For a perfect mirror only L varies and the middle strategy is absent.
+vec3 spherePathWeights(float joint, float nee, float continuation) {
+  vec3 pdf = vec3(joint, nee, continuation);
+  pdf /= max(max(joint, nee), max(continuation, 1.0e-30));
+  return pdf * pdf / max(dot(pdf, pdf), 1.0e-30);
+}
+
+vec3 competingSphereWeights(vec3 origin, vec3 direction, vec3 position, vec3 normal,
+                            vec3 lightDirection, float receiverPdf, float envPdf, float silverPdf) {
+  if (!uEnvironmentSphereRoughSilver) {
+    float invJ = sphereReflectionJacobianInverse(
+      length(position - origin) / ENVIRONMENT_SPHERE_RADIUS, dot(normal, -direction));
+    return spherePathWeights(SPHERE_PATH_PROBABILITY * envPdf, 0.0, receiverPdf * invJ);
+  }
+  SphereProposal proposal = sphereReflectionProposal(origin, lightDirection);
+  float g = proposal.valid ? sphereProposalPdf(proposal, direction) : 0.0;
+  return spherePathWeights(SPHERE_PATH_PROBABILITY * envPdf * g,
+                          receiverPdf * envPdf, receiverPdf * silverPdf);
+}
+
+// Reuse the direction drawn for direct NEE, even if direct illumination
+// is blocked. Both segments have their own visibility and cosine tests.
+// A rejected path contributes zero and must never be redrawn.
+vec3 sampleSpherePath(vec3 origin, vec3 normal, vec3 viewDirection, vec3 albedo, float alpha,
+                      vec3 lightDirection, float envPdf, inout uint randomState) {
+  SphereProposal proposal = sphereReflectionProposal(origin, lightDirection);
+  if (!proposal.valid) return vec3(0.0);
+  vec3 w = uEnvironmentSphereRoughSilver
+    ? sampleSphereProposal(proposal, nextPathTracingRandom2(randomState)) : proposal.axis;
+  float cosine = dot(normal, w);
+  if (cosine <= 0.0) return vec3(0.0);
+  vec3 y, n, ignored;
+  float visibility, silverAlpha;
+  int surface;
+  if (!resolveEnvironmentScene(origin, w, y, n, ignored, visibility, silverAlpha, surface) ||
+      surface != ENVIRONMENT_SURFACE_SMOOTH_SILVER || dot(n, -w) <= 0.0 ||
+      dot(n, lightDirection) <= 0.0 ||
+      !isEnvironmentDirectionVisible(y, n, lightDirection)) return vec3(0.0);
+
+  float receiverPdf;
+  vec3 receiver = evaluatePathTracingSurfaceBsdf(
+    normal, viewDirection, w, albedo, alpha, receiverPdf);
+  vec3 silver;
+  float joint = SPHERE_PATH_PROBABILITY * envPdf;
+  float scale;
+  if (uEnvironmentSphereRoughSilver) {
+    float silverPdf;
+    silver = unpolarizedMueller(evaluatePolarizedSurfaceBsdf(
+      n, -w, lightDirection, ignored, silverAlpha, surface, silverPdf)) * dot(n, lightDirection);
+    joint *= sphereProposalPdf(proposal, w);
+    if (!(joint > 0.0)) return vec3(0.0);
+    scale = spherePathWeights(joint, receiverPdf * envPdf, receiverPdf * silverPdf).x / joint;
+  } else {
+    float invJ = sphereReflectionJacobianInverse(
+      length(y - origin) / ENVIRONMENT_SPHERE_RADIUS, dot(n, -w));
+    silver = unpolarizedMueller(silverReflectionMueller(n, -w, lightDirection));
+    scale = spherePathWeights(joint, 0.0, receiverPdf * invJ).x * invJ / joint;
+  }
+  return receiver * silver * max(sampleEnvironmentRadiance(lightDirection), vec3(0.0)) * (cosine * scale);
+}
+
 bool finiteMueller(RgbMueller matrix) {
   for (int column = 0; column < 4; ++column) {
     if (any(isnan(matrix.r[column])) || any(isinf(matrix.r[column])) ||
@@ -805,10 +849,16 @@ PolarizedStokes tracePolarizedEnvironmentPath(
 ) {
   PolarizedStokes radiance = zeroStokes();
   RgbMueller throughput = identityMueller();
+  // RGB paths only need M00. The comparison spheres and floor depolarize
+  // and two consecutive hits on the convex central sphere are impossible.
+  // Avoid carrying 48 matrix elements through the RGB bounce loop.
+  vec3 rgbThroughput = vec3(1.0);
   vec3 rayOrigin = initialRayOrigin, rayDirection = initialRayDirection;
   float previousBsdfPdf = 0.0;
   bool previousDelta = true;
-  vec4 guide = sphereReflectionGuide();
+  bool spherePaths = !uEnvironmentPolarized && (uEnvironmentSphereRoughSilver ||
+    uEnvironmentSphereSmoothSilver) && SPHERE_PATH_PROBABILITY > 0.0;
+  float sphereEscapeWeight = -1.0;
 
   // uPathTracingMaxBounces counts surface scattering events. Evaluate an
   // escaping emitter ray after the final event too, to pair both MIS proposals.
@@ -818,39 +868,52 @@ PolarizedStokes tracePolarizedEnvironmentPath(
     int surfaceType;
     if (!resolveEnvironmentScene(rayOrigin, rayDirection, position, normal,
                                   albedo, visibility, materialAlpha, surfaceType)) {
-      float misWeight = previousDelta ? 1.0 : pathTracingPowerHeuristic(
+      float misWeight = sphereEscapeWeight >= 0.0 ? sphereEscapeWeight :
+        previousDelta ? 1.0 : pathTracingPowerHeuristic(
         previousBsdfPdf, environmentImportancePdf(rayDirection));
-      radiance = addStokes(radiance, scaleStokes(
-        applyMueller(throughput, samplePolarizedEnvironment(rayDirection)), misWeight));
+      PolarizedStokes emitted = samplePolarizedEnvironment(rayDirection);
+      if (uEnvironmentPolarized) {
+        radiance = addStokes(radiance, scaleStokes(applyMueller(throughput, emitted), misWeight));
+      } else {
+        radiance.s0 += rgbThroughput * emitted.s0 * misWeight;
+      }
       break;
     }
     if (bounce == uPathTracingMaxBounces) break;
     vec3 viewDirection = -rayDirection;
     if (dot(normal, viewDirection) <= 0.0) break;
-    bool delta = surfaceType == ENVIRONMENT_SURFACE_SMOOTH_SILVER && !uEnvironmentSphereRoughSilver;
-    SphereProposal proposal = NO_SPHERE_PROPOSAL;
-    if (guide.w > 0.0 && surfaceType != ENVIRONMENT_SURFACE_SMOOTH_SILVER &&
-        bounce + 1 < uPathTracingMaxBounces) {
-      proposal = sphereReflectionProposal(position + normal * ENVIRONMENT_RAY_EPSILON, normal, guide);
-    }
-
-    // path.cpp: throughput * (world BSDF * world emitter Stokes), in this order.
+    bool silver = surfaceType == ENVIRONMENT_SURFACE_SMOOTH_SILVER;
+    bool delta = silver && !uEnvironmentSphereRoughSilver;
+    bool compete = spherePaths && silver && bounce > 0 && !previousDelta;
+    vec3 origin = position + normal * ENVIRONMENT_RAY_EPSILON;
     if (!delta) {
       vec3 lightDirection;
       float environmentPdf;
-      if (sampleEnvironmentImportance(randomState, lightDirection, environmentPdf) &&
-          dot(normal, lightDirection) > 0.0 &&
-          isEnvironmentDirectionVisible(position, normal, lightDirection)) {
-        float bsdfPdf;
-        RgbMueller bsdf = evaluatePolarizedSurfaceBsdf(normal, viewDirection,
-          lightDirection, albedo, materialAlpha, surfaceType, bsdfPdf);
-        // Match the mixture density used for throughput and escaping rays.
-        bsdfPdf = continuationPdf(proposal, lightDirection, bsdfPdf);
-        float scale = dot(normal, lightDirection) *
-          pathTracingPowerHeuristic(environmentPdf, bsdfPdf) / environmentPdf;
-        PolarizedStokes contribution = applyMueller(throughput,
-          applyMueller(bsdf, samplePolarizedEnvironment(lightDirection)));
-        radiance = addStokes(radiance, scaleStokes(contribution, scale));
+      if (sampleEnvironmentImportance(randomState, lightDirection, environmentPdf)) {
+        if (dot(normal, lightDirection) > 0.0 &&
+            isEnvironmentDirectionVisible(position, normal, lightDirection)) {
+          float bsdfPdf;
+          RgbMueller bsdf = evaluatePolarizedSurfaceBsdf(normal, viewDirection,
+            lightDirection, albedo, materialAlpha, surfaceType, bsdfPdf);
+          float weight = compete
+            ? competingSphereWeights(rayOrigin, rayDirection, position, normal,
+                lightDirection, previousBsdfPdf, environmentPdf, bsdfPdf).y
+            : pathTracingPowerHeuristic(environmentPdf, bsdfPdf);
+          float scale = weight * dot(normal, lightDirection) / environmentPdf;
+          PolarizedStokes emitted = samplePolarizedEnvironment(lightDirection);
+          if (uEnvironmentPolarized) {
+            PolarizedStokes contribution = applyMueller(throughput, applyMueller(bsdf, emitted));
+            radiance = addStokes(radiance, scaleStokes(contribution, scale));
+          } else {
+            radiance.s0 += rgbThroughput * unpolarizedMueller(bsdf) * emitted.s0 * scale;
+          }
+        }
+        if (spherePaths && !silver && bounce + 1 < uPathTracingMaxBounces &&
+            nextPathTracingRandom(randomState) < SPHERE_PATH_PROBABILITY) {
+          radiance.s0 += rgbThroughput * sampleSpherePath(
+            origin, normal, viewDirection, albedo, materialAlpha, lightDirection,
+            environmentPdf, randomState);
+        }
       }
     }
 
@@ -859,18 +922,33 @@ PolarizedStokes tracePolarizedEnvironmentPath(
     float nextPdf;
     bool nextDelta;
     if (!samplePolarizedSurfaceBsdf(normal, viewDirection, albedo, materialAlpha,
-        surfaceType, proposal, randomState, nextDirection, bounceWeight, nextPdf, nextDelta)) break;
-    throughput = multiplyMueller(throughput, bounceWeight);
-    float throughputMaximum = maxColorComponent(unpolarizedMueller(throughput));
-    if (!finiteMueller(throughput) || !(throughputMaximum > 0.0)) break;
+        surfaceType, randomState, nextDirection, bounceWeight, nextPdf, nextDelta)) break;
+    float throughputMaximum;
+    if (uEnvironmentPolarized) {
+      throughput = multiplyMueller(throughput, bounceWeight);
+      if (!finiteMueller(throughput)) break;
+      throughputMaximum = maxColorComponent(unpolarizedMueller(throughput));
+    } else {
+      rgbThroughput *= unpolarizedMueller(bounceWeight);
+      if (hasInvalidValue(rgbThroughput)) break;
+      throughputMaximum = maxColorComponent(rgbThroughput);
+    }
+    if (!(throughputMaximum > 0.0)) break;
 
     // Mitsuba's default rr_depth=5, using max(M00), never signed S1-S3.
     if (bounce + 1 >= 5) {
       float survival = min(throughputMaximum, 0.95);
       if (nextPathTracingRandom(randomState) >= survival) break;
-      throughput = scaleMueller(throughput, 1.0 / survival);
+      if (uEnvironmentPolarized) throughput = scaleMueller(throughput, 1.0 / survival);
+      else rgbThroughput /= survival;
     }
-    rayOrigin = position + normal * ENVIRONMENT_RAY_EPSILON;
+    // Only the immediate escape competes. A ray hitting another surface
+    // retains its ordinary BSDF throughput, including through roulette.
+    sphereEscapeWeight = compete
+      ? competingSphereWeights(rayOrigin, rayDirection, position, normal,
+          nextDirection, previousBsdfPdf, environmentImportancePdf(nextDirection), nextPdf).z
+      : -1.0;
+    rayOrigin = origin;
     rayDirection = nextDirection;
     previousBsdfPdf = nextPdf;
     previousDelta = nextDelta;

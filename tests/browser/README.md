@@ -42,12 +42,16 @@ and require a real GPU (D3D11 on Windows), run in PowerShell:
 npm run build:e2e
 $env:PLAYWRIGHT_PREBUILT = 'true'
 $env:PLAYWRIGHT_GPU = 'hardware'
-npx playwright test e2e/panorama-programs.spec.ts e2e/environment-importance.spec.ts --workers=1
+npx playwright test e2e/panorama-programs.spec.ts e2e/environment-importance.spec.ts e2e/sphere-importance.spec.ts --workers=1
 ```
 
-The test verifies both modes, exposure controls, compilation readiness, and
+The panorama program test verifies both modes, exposure controls, compilation readiness, and
 context health, checks for WebGL errors, and attaches the backend name and
-screenshots. Run `Remove-Item Env:PLAYWRIGHT_GPU` to return to the default
+screenshots. The importance tests check the RGB hierarchy on odd grids, integrate
+the conditional sphere PDF and verify the mirror Jacobian by finite differences.
+For two HDR texels below the horizon, they compare reflected energy and variance
+per light on the floor with and without joint sampling, for both polished and
+rough silver. Run `Remove-Item Env:PLAYWRIGHT_GPU` to return to the default
 software backend. Run
 `Remove-Item Env:PLAYWRIGHT_PREBUILT` to resume automatic builds.
 
