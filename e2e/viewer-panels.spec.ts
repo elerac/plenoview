@@ -1,5 +1,5 @@
 import { expect, test } from './helpers/test';
-import { gotoViewerApp, openGalleryCbox } from './helpers/app';
+import { gotoViewerApp, openGalleryCbox, waitForE2EFrames } from './helpers/app';
 
 test('shows a compact image summary and exposes precise statistics on demand', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -54,7 +54,13 @@ test.describe('small screen measurement', () => {
     await expect(page.locator('#roi-stats')).toBeInViewport();
     await expect(page.locator('#roi-size')).toHaveText(/\d+ × \d+ px/);
     await expect(page.locator('#measure-roi')).toHaveAttribute('aria-pressed', 'false');
-    await page.locator('#clear-roi-button').tap();
+    // Finishing a measurement opens and scrolls the inspector. Keep the touch
+    // target clear of the panel edge and let Chromium present the new layout.
+    const clearRoi = page.getByRole('button', { name: 'Clear ROI', exact: true });
+    await clearRoi.evaluate(button => button.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await waitForE2EFrames(page);
+    await expect(clearRoi).toBeInViewport({ ratio: 1 });
+    await clearRoi.tap();
     await expect(page.locator('#roi-empty-state')).toBeVisible();
     await tools.getByText('Inspect').tap();
     await expect(page.locator('#inspector-panel')).toBeHidden();
