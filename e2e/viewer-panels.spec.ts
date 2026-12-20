@@ -47,10 +47,20 @@ test.describe('small screen measurement', () => {
     const session = await page.context().newCDPSession(page);
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
-    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 48, y: y + 64 }] });
-    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await session.detach();
+    try {
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      // Spread the 80px selection across input frames to avoid a synthetic fling.
+      // Hold the endpoint before lifting so Chromium can accept the next tap.
+      for (let step = 1; step <= 4; step++) {
+        await session.send('Input.dispatchTouchEvent', {
+          type: 'touchMove', touchPoints: [{ x: x + 12 * step, y: y + 16 * step }]
+        });
+      }
+      await page.waitForTimeout(150);
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+      await session.detach();
+    }
     await expect(page.locator('#roi-stats')).toBeInViewport();
     await expect(page.locator('#roi-size')).toHaveText(/\d+ × \d+ px/);
     await expect(page.locator('#measure-roi')).toHaveAttribute('aria-pressed', 'false');
